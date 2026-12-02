@@ -26,6 +26,48 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
+
+
+def _run_config(
+    *,
+    package: str,
+    platform: str = "android",
+    attach: bool = False,
+    duration: float = 5.0,
+    hooks: list[str] | None = None,
+    agent_config: dict[str, Any] | None = None,
+    transport: str = "usb",
+    serial: str | None = None,
+    host: str = "127.0.0.1",
+    remote_port: int = 27042,
+    local_port: int = 27042,
+    ssh_user: str = "mobile",
+    ssh_port: int = 22,
+    ensure_server: bool = True,
+) -> RunConfig:
+    """Assemble a ``RunConfig`` from MCP ``run_hook`` parameters.
+
+    Kept module-level and free of the ``mcp`` dependency so the transport
+    wiring is unit-testable without the optional MCP extra installed.
+    """
+    return RunConfig(
+        target=TargetConfig(platform=Platform(platform), package=package, spawn=not attach),
+        transport=TransportConfig(
+            kind=TransportKind(transport),
+            serial=serial,
+            host=host,
+            remote_port=remote_port,
+            local_port=local_port,
+            ssh_user=ssh_user,
+            ssh_port=ssh_port,
+        ),
+        duration=duration,
+        hooks=tuple(hooks or ()),
+        agent_config=agent_config or {},
+        ensure_server=ensure_server,
+    )
+
 
 def build_server() -> Any:  # pragma: no cover - exercised via the MCP client
     try:
@@ -36,7 +78,6 @@ def build_server() -> Any:  # pragma: no cover - exercised via the MCP client
         ) from exc
 
     from .cli import _default_project_dir, _event_to_dict
-    from .config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
     from .runner import CodeModeRunner
 
     server = FastMCP("frida-code-mode")
@@ -81,7 +122,11 @@ def build_server() -> Any:  # pragma: no cover - exercised via the MCP client
         proj = Path(project) if project else _default_project_dir()
         compiled = HookCompiler(proj).compile(entry, output)
         return json.dumps(
-            {"path": str(compiled.path), "sha256": compiled.sha256, "size_bytes": compiled.size_bytes}
+            {
+                "path": str(compiled.path),
+                "sha256": compiled.sha256,
+                "size_bytes": compiled.size_bytes,
+            }
         )
 
     @server.tool()
@@ -92,12 +137,26 @@ def build_server() -> Any:  # pragma: no cover - exercised via the MCP client
         attach: bool = False,
         duration: float = 5.0,
         serial: str | None = None,
+        transport: str = "usb",
+        host: str = "127.0.0.1",
+        remote_port: int = 27042,
+        local_port: int = 27042,
+        ssh_user: str = "mobile",
+        ssh_port: int = 22,
+        ensure_server: bool = True,
         hooks: list[str] | None = None,
         agent_config: dict[str, Any] | None = None,
         project: str | None = None,
     ) -> str:
         """Compile (if a .ts) and run a hook on the device, returning attributed
-        events, hit count, and stats as JSON."""
+        events, hit count, and stats as JSON.
+
+        ``transport`` selects ``usb`` (default), ``remote`` (``host`` +
+        ``remote_port``) or ``ssh`` (``host`` + ``ssh_user``/``ssh_port`` +
+        ``local_port``), so iOS-over-SSH and remote emulators are reachable from
+        MCP exactly as from the CLI. ``ensure_server=False`` skips frida-server
+        provisioning (for a remote endpoint you do not manage over adb).
+        """
         proj = Path(project) if project else _default_project_dir()
         runner = CodeModeRunner(agent_project_dir=proj)
         entry_path = Path(entry)
@@ -105,12 +164,21 @@ def build_server() -> Any:  # pragma: no cover - exercised via the MCP client
             agent = runner.compile(entry, proj / "build" / f"{entry_path.stem}.js")
         else:
             agent = entry_path
-        config = RunConfig(
-            target=TargetConfig(platform=Platform(platform), package=package, spawn=not attach),
-            transport=TransportConfig(kind=TransportKind.USB, serial=serial),
+        config = _run_config(
+            package=package,
+            platform=platform,
+            attach=attach,
             duration=duration,
-            hooks=tuple(hooks or ()),
-            agent_config=agent_config or {},
+            hooks=hooks,
+            agent_config=agent_config,
+            transport=transport,
+            serial=serial,
+            host=host,
+            remote_port=remote_port,
+            local_port=local_port,
+            ssh_user=ssh_user,
+            ssh_port=ssh_port,
+            ensure_server=ensure_server,
         )
         result = runner.run(config, agent)
         return json.dumps(
