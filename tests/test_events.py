@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from frida_code_mode.events import EventKind, parse_message
+
+
+def test_fcm_hook_hit_is_attributed():
+    msg = {
+        "type": "send",
+        "payload": {
+            "_fcm": {"v": 1, "kind": "hook_hit", "hook": "native-open", "seq": 3, "ts": 1700000000000},
+            "api": "libc.open",
+            "path": "/system/lib/libc.so",
+        },
+    }
+    event = parse_message(msg, source="agent0")
+    assert event is not None
+    assert event.kind == EventKind.HOOK_HIT
+    assert event.hook == "native-open"
+    assert event.seq == 3
+    assert event.source == "agent0"
+    assert event.agent_ts == 1700000000.0  # ms -> s
+    # the reserved envelope key is stripped from the exposed data
+    assert "_fcm" not in event.data
+    assert event.data == {"api": "libc.open", "path": "/system/lib/libc.so"}
+
+
+def test_installed_and_custom_kinds():
+    installed = parse_message(
+        {"type": "send", "payload": {"_fcm": {"kind": "hook_installed", "hook": "h", "seq": 0, "ts": 1}}}
+    )
+    assert installed.kind == EventKind.HOOK_INSTALLED and installed.hook == "h"
+    unknown = parse_message(
+        {"type": "send", "payload": {"_fcm": {"kind": "weird", "hook": "h", "seq": 1, "ts": 1}}}
+    )
+    assert unknown.kind == EventKind.CUSTOM
+
+
+def test_raw_send_without_envelope_is_captured():
+    event = parse_message({"type": "send", "payload": {"foo": "bar"}})
+    assert event.kind == EventKind.RAW
+    assert event.hook is None
+    assert event.data == {"foo": "bar"}
+
+
+def test_bare_scalar_send_is_wrapped():
+    event = parse_message({"type": "send", "payload": 42})
+    assert event.kind == EventKind.RAW
+    assert event.data == {"value": 42}
+
+
+def test_frida_error_message():
+    event = parse_message({"type": "error", "description": "boom", "lineNumber": 7})
+    assert event.kind == EventKind.FRIDA_ERROR
+    assert event.data["description"] == "boom"
+    assert event.data["lineNumber"] == 7
+
+
+def test_control_messages_are_ignored():
+    assert parse_message({"type": "log", "level": "info", "payload": "x"}) is None
+
+
+def test_matches_helper():
+    event = parse_message(
+        {"type": "send", "payload": {"_fcm": {"kind": "hook_hit", "hook": "h", "seq": 0, "ts": 1}, "api": "open"}}
+    )
+    assert event.matches(api="open")
+    assert not event.matches(api="close")

@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ruff_cache/
+
+# Node / agent toolchain
+node_modules/
+agent/build/
+
+# Compiled Frida agents (built from src/, never committed)
+*.agent.js
+/agent/build/
+
+# OS
+.DS_Store

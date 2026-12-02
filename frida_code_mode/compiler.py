@@ -1,0 +1,133 @@
+"""Compile TypeScript/JavaScript hooks into a Frida agent with `frida-compile`.
+
+On Frida 17 this is not optional. The language bridges (`Java`, `ObjC`,
+`Swift`) were moved out of the GumJS core, so a hook that uses `Java.perform`
+must `import Java from "frida-java-bridge"` and be bundled. A raw, uncompiled
+script that references the old core globals throws `ReferenceError`, and removed
+APIs such as `Module.findExportByName(null, name)` throw `TypeError`. Compiling
+is what resolves and inlines the bridge. This wrapper owns that step so a
+consumer never shells out to the Node toolchain by hand.
+
+It is deliberately dependency-injected (`runner=`) so the resolve/compile logic
+can be unit-tested without Node installed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import CompilationError, ToolchainNotFoundError
+
+CommandRunner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
+
+
+@dataclass(frozen=True)
+class CompiledAgent:
+    """A compiled Frida agent on disk, with its content hash for integrity."""
+
+    path: Path
+    source_entry: Path
+    sha256: str
+    size_bytes: int
+
+    @classmethod
+    def from_path(cls, path: Path, source_entry: Path) -> CompiledAgent:
+        raw = path.read_bytes()
+        return cls(
+            path=path,
+            source_entry=source_entry,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            size_bytes=len(raw),
+        )
+
+
+def _default_runner(cmd: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(cmd), cwd=str(cwd), capture_output=True, text=True, check=False
+    )
+
+
+def _resolve_frida_compile(project_dir: Path) -> list[str]:
+    """Find a runnable `frida-compile`, preferring a project-local install.
+
+    Order: the project's `node_modules/.bin/frida-compile`, then a
+    `frida-compile` on PATH, then `npx --no-install frida-compile`.
+    """
+    local = project_dir / "node_modules" / ".bin" / "frida-compile"
+    if local.exists():
+        return [str(local)]
+    on_path = shutil.which("frida-compile")
+    if on_path:
+        return [on_path]
+    npx = shutil.which("npx")
+    if npx:
+        return [npx, "--no-install", "frida-compile"]
+    raise ToolchainNotFoundError(
+        "frida-compile not found. Install it in the agent project "
+        "(`npm install` in the agent/ directory) or globally "
+        "(`npm install -g frida-compile`)."
+    )
+
+
+class HookCompiler:
+    """Compiles a hook entry point into a single Frida agent bundle."""
+
+    def __init__(
+        self,
+        project_dir: Path,
+        *,
+        runner: CommandRunner = _default_runner,
+        resolver: Callable[[Path], list[str]] = _resolve_frida_compile,
+    ) -> None:
+        self.project_dir = Path(project_dir)
+        self._runner = runner
+        self._resolver = resolver
+
+    def compile(
+        self,
+        entry: str | Path,
+        output: str | Path,
+        *,
+        typecheck: bool = True,
+        compress: bool = True,
+    ) -> CompiledAgent:
+        """Compile `entry` (a .ts/.js composition entry) into `output`.
+
+        `typecheck` maps to frida-compile's `-c`; `compress` to `-c`'s minify.
+        Returns a `CompiledAgent` carrying the output's sha256 for later
+        integrity pinning.
+        """
+        entry_path = (self.project_dir / entry) if not Path(entry).is_absolute() else Path(entry)
+        if not entry_path.exists():
+            raise CompilationError(f"Hook entry not found: {entry_path}")
+        output_path = (
+            (self.project_dir / output) if not Path(output).is_absolute() else Path(output)
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        base = self._resolver(self.project_dir)
+        # frida-compile expects a path relative to the project it resolves from.
+        try:
+            rel_entry = entry_path.relative_to(self.project_dir)
+        except ValueError:
+            rel_entry = entry_path
+        cmd = [*base, str(rel_entry), "-o", str(output_path)]
+        if typecheck:
+            cmd.append("-c")
+
+        result = self._runner(cmd, self.project_dir)
+        if result.returncode != 0:
+            raise CompilationError(
+                f"frida-compile failed ({result.returncode}) for {entry_path}:\n"
+                f"{(result.stderr or result.stdout or '').strip()}"
+            )
+        if not output_path.exists():
+            raise CompilationError(
+                f"frida-compile reported success but produced no output at {output_path}"
+            )
+        return CompiledAgent.from_path(output_path, entry_path)

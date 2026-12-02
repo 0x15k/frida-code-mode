@@ -1,0 +1,272 @@
+"""`frida-code-mode` command-line interface.
+
+    devices                         list adb devices and their frida-server status
+    server [--serial S] [--force]   ensure a matching frida-server is running
+    compile ENTRY -o OUT            compile a TS/JS hook entry into a Frida agent
+    run ENTRY --package P ...        compile (if needed), run on device, stream events
+    repl ENTRY --package P ...       edit -> recompile -> hot-reload loop
+
+Events are printed as NDJSON (one JSON object per line) so the output pipes
+cleanly into another tool. No target is ever defaulted: --package is required
+for run/repl.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import sys
+from pathlib import Path
+
+from .compiler import HookCompiler
+from .config import (
+    Platform,
+    RunConfig,
+    TargetConfig,
+    TransportConfig,
+    TransportKind,
+)
+from .errors import FridaCodeModeError
+from .events import HookEvent
+
+
+def _event_to_dict(event: HookEvent) -> dict:
+    return {
+        "kind": event.kind.value,
+        "hook": event.hook,
+        "source": event.source,
+        "seq": event.seq,
+        "agent_ts": event.agent_ts,
+        "host_ts": event.host_ts,
+        "data": event.data,
+    }
+
+
+def _print_event(event: HookEvent) -> None:
+    sys.stdout.write(json.dumps(_event_to_dict(event), default=str) + "\n")
+    sys.stdout.flush()
+
+
+def _default_project_dir() -> Path:
+    # The agent project ships alongside the package in the repo; allow override.
+    repo_agent = Path(__file__).resolve().parent.parent / "agent"
+    return repo_agent
+
+
+def _transport_from_args(args: argparse.Namespace) -> TransportConfig:
+    return TransportConfig(
+        kind=TransportKind(args.transport),
+        serial=getattr(args, "serial", None),
+        host=getattr(args, "host", "127.0.0.1"),
+        remote_port=getattr(args, "remote_port", 27042),
+        local_port=getattr(args, "local_port", 27042),
+        ssh_user=getattr(args, "ssh_user", "mobile"),
+        ssh_port=getattr(args, "ssh_port", 22),
+    )
+
+
+def _cmd_devices(args: argparse.Namespace) -> int:
+    from .android import AdbClient, FridaServerManager, list_devices
+
+    devices = list_devices()
+    if not devices:
+        print("No adb devices found.")
+        return 0
+    for d in devices:
+        line = f"{d.serial}\t{d.state}"
+        if d.state == "device":
+            try:
+                status = FridaServerManager(AdbClient(d.serial)).status()
+                line += f"\tfrida-server={'running' if status.running else ('installed' if status.installed else 'absent')}"
+                if status.version:
+                    line += f" ({status.version})"
+            except FridaCodeModeError as exc:
+                line += f"\tfrida-server=?({exc})"
+        print(line)
+    return 0
+
+
+def _cmd_server(args: argparse.Namespace) -> int:
+    from .android import AdbClient, FridaServerManager
+
+    manager = FridaServerManager(AdbClient(args.serial))
+    status = manager.ensure(version=args.version, force=args.force)
+    print(f"frida-server ready: version={status.version} running={status.running}")
+    return 0
+
+
+def _cmd_compile(args: argparse.Namespace) -> int:
+    project = Path(args.project) if args.project else _default_project_dir()
+    compiled = HookCompiler(project).compile(
+        args.entry, args.output, typecheck=not args.no_typecheck
+    )
+    print(
+        json.dumps(
+            {
+                "path": str(compiled.path),
+                "sha256": compiled.sha256,
+                "size_bytes": compiled.size_bytes,
+            }
+        )
+    )
+    return 0
+
+
+def _build_run_config(args: argparse.Namespace) -> RunConfig:
+    target = TargetConfig(
+        platform=Platform(args.platform),
+        package=args.package,
+        spawn=not args.attach,
+        activity=args.activity,
+    )
+    agent_config = json.loads(args.agent_config) if args.agent_config else {}
+    return RunConfig(
+        target=target,
+        transport=_transport_from_args(args),
+        duration=args.duration,
+        hooks=tuple(args.hook or ()),
+        agent_config=agent_config,
+        ensure_server=not args.no_server,
+        frida_version=args.frida_version,
+    )
+
+
+def _resolve_agent(args: argparse.Namespace, project: Path) -> Path:
+    """Compile the entry if it is a source file; otherwise treat it as a
+    pre-compiled agent path."""
+    entry = Path(args.entry)
+    if entry.suffix in {".ts"} or args.force_compile:
+        out = Path(args.output) if args.output else project / "build" / f"{entry.stem}.js"
+        compiled = HookCompiler(project).compile(
+            args.entry, out, typecheck=not args.no_typecheck
+        )
+        return compiled.path
+    return entry
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from .runner import CodeModeRunner
+
+    project = Path(args.project) if args.project else _default_project_dir()
+    agent_path = _resolve_agent(args, project)
+    config = _build_run_config(args)
+    runner = CodeModeRunner(agent_project_dir=project)
+    result = runner.run(config, agent_path)
+    for event in result.events:
+        _print_event(event)
+    summary = {
+        "summary": True,
+        "package": result.package,
+        "agent_sha256": result.agent_sha256,
+        "events": len(result.events),
+        "hits": len(result.hits()),
+        "stats": dataclasses.asdict(result.stats) if result.stats else None,
+    }
+    sys.stderr.write(json.dumps(summary) + "\n")
+    return 0
+
+
+def _cmd_repl(args: argparse.Namespace) -> int:
+    from .repl import WatchRepl
+    from .session import CodeModeSession
+    from .transport import build_transport
+
+    project = Path(args.project) if args.project else _default_project_dir()
+    config = _build_run_config(args)
+    transport = build_transport(config.transport)
+    transport.start()
+    try:
+        device = transport.device
+        session = CodeModeSession(device, config.target, reacquire=getattr(transport, "reacquire", None))
+        session.open()
+        try:
+            out = Path(args.output) if args.output else project / "build" / "repl-agent.js"
+            repl = WatchRepl(
+                HookCompiler(project),
+                session,
+                entry=args.entry,
+                output=str(out),
+                watch_paths=[project / "src", Path(args.entry).parent],
+                on_event=_print_event,
+                on_reload=lambda label, err: sys.stderr.write(
+                    json.dumps({"reload": label, "error": err}) + "\n"
+                ),
+                select_hooks=tuple(args.hook or ()),
+            )
+            repl.run(max_seconds=args.max_seconds)
+        finally:
+            session.close()
+    finally:
+        transport.stop()
+    return 0
+
+
+def _add_target_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("entry", help="Hook source entry (.ts) or a pre-compiled agent (.js)")
+    p.add_argument("--platform", choices=[x.value for x in Platform], default=Platform.ANDROID.value)
+    p.add_argument("--package", required=True, help="Target package name / bundle id")
+    p.add_argument("--attach", action="store_true", help="Attach to a running process (no spawn)")
+    p.add_argument("--activity", default=None, help="Android: explicit launch activity")
+    p.add_argument("--duration", type=float, default=5.0, help="Observation window (seconds)")
+    p.add_argument("--hook", action="append", help="Run only this hook id (repeatable)")
+    p.add_argument("--agent-config", default=None, help="JSON object posted to the agent at load")
+    p.add_argument("--transport", choices=[x.value for x in TransportKind], default=TransportKind.USB.value)
+    p.add_argument("--serial", default=None, help="Device serial (USB)")
+    p.add_argument("--host", default="127.0.0.1", help="Remote/SSH host")
+    p.add_argument("--remote-port", type=int, default=27042)
+    p.add_argument("--local-port", type=int, default=27042)
+    p.add_argument("--ssh-user", default="mobile")
+    p.add_argument("--ssh-port", type=int, default=22)
+    p.add_argument("--no-server", action="store_true", help="Skip frida-server provisioning")
+    p.add_argument("--frida-version", default=None, help="Pin frida-server version")
+    p.add_argument("--project", default=None, help="Agent project dir (default: ./agent)")
+    p.add_argument("--output", default=None, help="Compiled agent output path")
+    p.add_argument("--no-typecheck", action="store_true", help="Skip frida-compile typecheck")
+    p.add_argument("--force-compile", action="store_true", help="Compile even a .js entry")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="frida-code-mode")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("devices", help="List adb devices and frida-server status").set_defaults(
+        func=_cmd_devices
+    )
+
+    server = sub.add_parser("server", help="Ensure a matching frida-server is running")
+    server.add_argument("--serial", default=None)
+    server.add_argument("--version", default=None)
+    server.add_argument("--force", action="store_true")
+    server.set_defaults(func=_cmd_server)
+
+    compile_p = sub.add_parser("compile", help="Compile a hook entry into a Frida agent")
+    compile_p.add_argument("entry")
+    compile_p.add_argument("-o", "--output", required=True)
+    compile_p.add_argument("--project", default=None)
+    compile_p.add_argument("--no-typecheck", action="store_true")
+    compile_p.set_defaults(func=_cmd_compile)
+
+    run_p = sub.add_parser("run", help="Compile (if needed), run on device, stream events")
+    _add_target_args(run_p)
+    run_p.set_defaults(func=_cmd_run)
+
+    repl_p = sub.add_parser("repl", help="Edit -> recompile -> hot-reload loop")
+    _add_target_args(repl_p)
+    repl_p.add_argument("--max-seconds", type=float, default=None, help="Stop after N seconds")
+    repl_p.set_defaults(func=_cmd_repl)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except FridaCodeModeError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
