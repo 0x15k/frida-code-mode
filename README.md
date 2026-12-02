@@ -16,7 +16,7 @@ raw `adb`/`frida` itself.
 
 > Status: the TypeScript→agent compile pipeline and the Python library/CLI are
 > implemented and unit-tested (77% coverage, targeted). Real-device end-to-end
-> is driven separately (see [`docs/ANTIGRAVITY_LOCAL_TESTING.md`](docs/ANTIGRAVITY_LOCAL_TESTING.md)),
+> is driven separately (see [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md)),
 > because CI has no phone attached. "Verified means executed" — the compile step
 > is genuinely exercised in the test suite; device steps are exercised against
 > injected fakes here and on a real device via the operator.
@@ -224,11 +224,12 @@ cd agent && npm run typecheck && npm run build
 
 ## See also
 
-- [`docs/INTEGRATION_masvs-tool.md`](docs/INTEGRATION_masvs-tool.md) — how
-  masvs-tool consumes this as a dependency (an adapter that wraps/replaces the
-  current `frida-mcp`).
-- [`docs/ANTIGRAVITY_LOCAL_TESTING.md`](docs/ANTIGRAVITY_LOCAL_TESTING.md) —
-  copy-paste prompt to drive the real-device end-to-end test locally.
+- [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md) — manual steps to
+  validate the full compile → run → stream path on a real device.
+- **Using it from another project**: import `frida_code_mode` and map its
+  `HookEvent` stream onto your own result type, or point an MCP client at
+  `python -m frida_code_mode.mcp` as a lifecycle-managed replacement for a bare
+  `frida-mcp`.
 
 ## License
 

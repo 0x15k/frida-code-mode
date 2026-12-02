@@ -1,8 +1,8 @@
 """High-level orchestration: one call that compiles a hook, brings the device
 and frida-server up, loads the agent, and collects attributed events.
 
-This is the "easy path" a consumer (a CLI, an MCP server, or masvs-tool) uses
-without ever touching adb/frida/ssh directly. Every moving part is injectable so
+This is the "easy path" a consumer (a CLI, an MCP server, or another project)
+uses without ever touching adb/frida/ssh directly. Every moving part is injectable so
 the orchestration is unit-testable without a device.
 """
 
