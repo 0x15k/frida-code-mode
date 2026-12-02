@@ -1,0 +1,18 @@
+{
+  "name": "frida-code-mode",
+  "displayName": "Frida Code Mode",
+  "version": "0.1.0",
+  "description": "Write and hot-reload Frida 17 TypeScript instrumentation on Android and iOS via use_frida, with single-bundle bridge composition and frida-server recovery.",
+  "author": {
+    "name": "0x15k",
+    "url": "https://github.com/0x15k"
+  },
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/0x15k/frida-code-mode",
+  "repository": "https://github.com/0x15k/frida-code-mode",
+  "suggestedPrompts": [
+    "Trace libc open() calls in com.example.target using use_frida on my attached emulator",
+    "Enumerate loaded crypto classes in-process and hook Cipher.getInstance with hot-reload",
+    "Verify adb devices and ensure a matching Frida 17 server is running"
+  ]
+}

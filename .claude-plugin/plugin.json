@@ -1,0 +1,14 @@
+{
+  "name": "frida-code-mode",
+  "version": "0.1.0",
+  "description": "Stateful Frida 17 TypeScript Code Mode MCP server and skill (use_frida, single-bundle bridge composition, hot-reload sessions, and frida-server recovery).",
+  "author": {
+    "name": "0x15k",
+    "url": "https://github.com/0x15k"
+  },
+  "homepage": "https://github.com/0x15k/frida-code-mode",
+  "repository": "https://github.com/0x15k/frida-code-mode",
+  "license": "MIT",
+  "skills": "./skills",
+  "mcpServers": "./mcp_config.json"
+}

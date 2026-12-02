@@ -1,0 +1,22 @@
+{
+  "name": "frida-code-mode-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript Frida instrumentation agent runtime for frida-code-mode (Frida 17, frida-compile, single-bundle hook composition with attributable send() telemetry).",
+  "type": "commonjs",
+  "scripts": {
+    "build": "frida-compile src/index.ts -o build/agent.js -c",
+    "build:native-only": "frida-compile examples/native-only.ts -o build/native-only.js -c",
+    "watch": "frida-compile src/index.ts -o build/agent.js -w",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/frida-gum": "^19.13.0",
+    "frida-compile": "^17.0.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "frida-java-bridge": "^7.0.0",
+    "frida-objc-bridge": "^8.0.6"
+  }
+}

@@ -9,6 +9,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.1.0] - 2026-12-02
 
 ### Added
+- True Code Mode MCP surface (`use_frida`, `drain_session`, `close_session`,
+  `list_sessions`, and `skill://frida-code-mode/frida-use/SKILL.md`) supporting
+  inline TypeScript compilation, persistent `session_id` hot-reloads in the
+  same PID, automatic runtime-error rollback, and bounded `max_events` output.
+- Self-contained TypeScript workspace (`frida_code_mode/_template/`,
+  `frida_code_mode/workspace.py`) plus `frida-code-mode init`,
+  `frida-code-mode exec`, and `frida-code-mode-mcp` console entrypoint so wheel
+  and `uvx` installs work without cloning the repository.
+- Multi-agent plugin bundle (`plugin.json`, `.claude-plugin/plugin.json`,
+  `gemini-extension.json`, `mcp_config.json`, `skills/frida-use/SKILL.md`) and
+  integration guide (`docs/INTEGRATING.md`) with live PoC demo (`docs/assets/demo.gif`).
 - REPL: a hot-reloaded agent that raises a runtime error is automatically rolled
   back to the last known-good compiled source (or unloaded when there is no prior
   good source), and the real error is surfaced through `on_reload`.

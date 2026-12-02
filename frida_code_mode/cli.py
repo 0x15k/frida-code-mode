@@ -2,13 +2,15 @@
 
     devices                         list adb devices and their frida-server status
     server [--serial S] [--force]   ensure a matching frida-server is running
+    init [DIR]                      scaffold a Frida 17 TypeScript hook workspace
     compile ENTRY -o OUT            compile a TS/JS hook entry into a Frida agent
     run ENTRY --package P ...        compile (if needed), run on device, stream events
+    exec -c CODE --package P ...    compile inline TypeScript and run (Code Mode)
     repl ENTRY --package P ...       edit -> recompile -> hot-reload loop
 
 Events are printed as NDJSON (one JSON object per line) so the output pipes
 cleanly into another tool. No target is ever defaulted: --package is required
-for run/repl.
+for run/exec/repl.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .config import (
 )
 from .errors import FridaCodeModeError
 from .events import HookEvent
+from .workspace import ensure_managed_workspace, prepare_inline_source, scaffold_workspace
 
 
 def _event_to_dict(event: HookEvent) -> dict:
@@ -49,9 +52,12 @@ def _print_event(event: HookEvent) -> None:
 
 
 def _default_project_dir() -> Path:
-    # The agent project ships alongside the package in the repo; allow override.
+    # Prefer the repo's ./agent when running from a source checkout; otherwise
+    # provision the cached managed workspace so wheel/uvx installs work standalone.
     repo_agent = Path(__file__).resolve().parent.parent / "agent"
-    return repo_agent
+    if (repo_agent / "package.json").exists():
+        return repo_agent
+    return ensure_managed_workspace(repo_agent_dir=None)
 
 
 def _transport_from_args(args: argparse.Namespace) -> TransportConfig:
@@ -145,6 +151,50 @@ def _resolve_agent(args: argparse.Namespace, project: Path) -> Path:
     return entry
 
 
+def _cmd_init(args: argparse.Namespace) -> int:
+    target = scaffold_workspace(
+        args.directory, install_deps=args.install, overwrite=args.force
+    )
+    print(
+        json.dumps(
+            {
+                "workspace": str(target),
+                "installed_deps": bool(args.install),
+            }
+        )
+    )
+    return 0
+
+
+def _cmd_exec(args: argparse.Namespace) -> int:
+    from .runner import CodeModeRunner
+
+    code = Path(args.code_file).read_text(encoding="utf-8") if args.code_file else args.code
+    project = (
+        Path(args.project)
+        if args.project
+        else ensure_managed_workspace()
+    )
+    entry = prepare_inline_source(code, project, hook_id=args.hook_id)
+    out = Path(args.output) if args.output else project / "build" / f"{entry.stem}.js"
+    compiled = HookCompiler(project).compile(entry, out, typecheck=not args.no_typecheck)
+    config = _build_run_config(args)
+    runner = CodeModeRunner(agent_project_dir=project)
+    result = runner.run(config, compiled)
+    for event in result.events:
+        _print_event(event)
+    summary = {
+        "summary": True,
+        "package": result.package,
+        "agent_sha256": result.agent_sha256,
+        "events": len(result.events),
+        "hits": len(result.hits()),
+        "stats": dataclasses.asdict(result.stats) if result.stats else None,
+    }
+    sys.stderr.write(json.dumps(summary) + "\n")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from .runner import CodeModeRunner
 
@@ -202,8 +252,7 @@ def _cmd_repl(args: argparse.Namespace) -> int:
     return 0
 
 
-def _add_target_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("entry", help="Hook source entry (.ts) or a pre-compiled agent (.js)")
+def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--platform", choices=[x.value for x in Platform], default=Platform.ANDROID.value)
     p.add_argument("--package", required=True, help="Target package name / bundle id")
     p.add_argument("--attach", action="store_true", help="Attach to a running process (no spawn)")
@@ -226,6 +275,11 @@ def _add_target_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--force-compile", action="store_true", help="Compile even a .js entry")
 
 
+def _add_target_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("entry", help="Hook source entry (.ts) or a pre-compiled agent (.js)")
+    _add_run_options(p)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="frida-code-mode")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -240,6 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
     server.add_argument("--force", action="store_true")
     server.set_defaults(func=_cmd_server)
 
+    init_p = sub.add_parser("init", help="Scaffold a Frida 17 TypeScript hook workspace")
+    init_p.add_argument("directory", nargs="?", default="frida-agent")
+    init_p.add_argument("--install", action="store_true", help="Run npm install in workspace")
+    init_p.add_argument("--force", action="store_true", help="Overwrite existing template files")
+    init_p.set_defaults(func=_cmd_init)
+
     compile_p = sub.add_parser("compile", help="Compile a hook entry into a Frida agent")
     compile_p.add_argument("entry")
     compile_p.add_argument("-o", "--output", required=True)
@@ -250,6 +310,14 @@ def build_parser() -> argparse.ArgumentParser:
     run_p = sub.add_parser("run", help="Compile (if needed), run on device, stream events")
     _add_target_args(run_p)
     run_p.set_defaults(func=_cmd_run)
+
+    exec_p = sub.add_parser("exec", help="Compile inline TypeScript and run on device")
+    exec_src = exec_p.add_mutually_exclusive_group(required=True)
+    exec_src.add_argument("-c", "--code", default=None, help="Inline TypeScript snippet or module")
+    exec_src.add_argument("--code-file", default=None, help="Path to a TypeScript snippet file")
+    exec_p.add_argument("--hook-id", default="inline", help="Hook attribution id for snippets")
+    _add_run_options(exec_p)
+    exec_p.set_defaults(func=_cmd_exec)
 
     repl_p = sub.add_parser("repl", help="Edit -> recompile -> hot-reload loop")
     _add_target_args(repl_p)

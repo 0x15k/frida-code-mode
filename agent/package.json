@@ -16,6 +16,7 @@
     "typescript": "^5.6.0"
   },
   "dependencies": {
-    "frida-java-bridge": "^7.0.0"
+    "frida-java-bridge": "^7.0.0",
+    "frida-objc-bridge": "^8.0.6"
   }
 }

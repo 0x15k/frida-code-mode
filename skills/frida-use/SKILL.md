@@ -1,0 +1,64 @@
+---
+name: frida-use
+description: "Mandatory guide before calling `use_frida` or writing Frida 17 TypeScript instrumentation. Enforces single-bundle bridge composition, Frida 17 APIs, in-process filtering for low-token telemetry, and persistent `session_id` hot-reload."
+---
+
+# `frida-use` — Frida 17 Code Mode Guide
+
+Use `use_frida` to compile TypeScript with `frida-compile` and execute it inside a live Android or iOS process. Do NOT write raw Frida 16 JS strings with global `Java.perform` or `Module.findExportByName(null, ...)` — both fail on Frida 17.
+
+## 1. Critical Frida 17 Rules
+
+1. **Java / ObjC bridges are external packages, NOT globals.**
+   - Bare `Java.perform(...)` throws `ReferenceError: Java is not defined`.
+   - When writing a **snippet** (no `import` / `defineHook` / `runHooks`), `use_frida` automatically wraps your code with `Java` (`frida-java-bridge`), `t` (`Telemetry`), and `config` in scope, and calls `t.installed()` when omitted.
+   - When writing a **full module**, import `frida-java-bridge` (or `frida-objc-bridge`) **once** and compose every hook with `runHooks([...], { java: Java as any })`:
+     ```ts
+     import Java from "frida-java-bridge";
+     import { defineHook, runHooks } from "./runtime.js";
+
+     const probe = defineHook("crypto-probe", (t) => {
+       const Cipher = Java.use("javax.crypto.Cipher");
+       Cipher.getInstance.overload("java.lang.String").implementation = function (alg: string) {
+         t.hit({ api: "Cipher.getInstance", alg });
+         return this.getInstance(alg);
+       };
+       t.installed();
+     });
+
+     runHooks([probe], { java: Java as any });
+     ```
+2. **Never load two separate `frida-java-bridge` scripts into one process.** Two compiled bridge bundles collide to **zero events**. Always combine multiple Java hooks in one `runHooks([hookA, hookB], { java: Java as any })` call.
+3. **Removed Frida 16 APIs:**
+   - Replace `Module.findExportByName(null, name)` with `Module.findGlobalExportByName(name)` (the old form throws `TypeError`).
+   - Replace `Module.findExportByName(lib, name)` with `Process.getModuleByName(lib).findExportByName(name)` (or `Module.findExportByName(lib, name)` only on non-null module names where supported).
+
+## 2. Code Mode Token Discipline
+
+- **Filter and aggregate inside TypeScript on the device**, not in the LLM context window.
+  ```ts
+  // AVOID: emits thousands of class names
+  Java.enumerateLoadedClassesSync().forEach((c) => t.hit({ c }));
+
+  // PREFER: filter in-process and emit one compact summary
+  const matches = Java.enumerateLoadedClassesSync()
+    .filter((c) => /okhttp|trustmanager|pinning/i.test(c))
+    .slice(0, 50);
+  t.hit({ count: matches.length, matches });
+  ```
+- **Deduplicate noisy hooks** (e.g. `libc.open`, `File.exists`) in a `Set` when you only need unique paths/callers, or keep `max_events` bounded (`200` by default).
+- **Use `t.hit({...})`, `t.installed({...})`, `t.error(...)`, `t.log(...)`** instead of bare `console.log()` so every message arrives with structured attribution (`hook`, `seq`, `agent_ts`).
+
+## 3. Stateful `session_id` Workflow (Hot-Reload Without Respawn)
+
+1. Start with `use_frida(package="com.example.target", description="...", code="...", keep_alive=True)`.
+2. Save the returned `session_id` and `pid`.
+3. Pass `session_id="<id>"` on subsequent `use_frida(...)` calls to **hot-reload** new TypeScript into the **same running PID** in <1s without restarting the app or losing UI state.
+4. After triggering UI actions manually or via an automation tool, call `drain_session(session_id="<id>")` to collect newly emitted events.
+5. Call `close_session(session_id="<id>")` when finished to detach cleanly (pass `kill_process=True` to terminate spawned test processes).
+
+## 4. Self-Correction & Honesty
+
+- If `use_frida` returns `ok: false` with `stage: "compile"` and `safe_to_retry: true`, fix the TypeScript type/API error reported in `error` and retry immediately.
+- If `use_frida` returns `ok: false` with `stage: "runtime_init"` and `rolled_back: true`, the previous known-good bundle was automatically restored on the live PID — inspect `error`, fix the hook, and retry with the same `session_id`.
+- A `hook_hit` event is **runtime telemetry**, never an automatic vulnerability verdict. Base any security conclusion on observable behavior and OS-level evidence, not merely on a hook firing.

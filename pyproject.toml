@@ -25,12 +25,21 @@ dev = [
 
 [project.scripts]
 frida-code-mode = "frida_code_mode.cli:main"
+frida-code-mode-mcp = "frida_code_mode.mcp:main"
 
 [project.urls]
 Homepage = "https://github.com/0x15k/frida-code-mode"
 
 [tool.setuptools.packages.find]
 include = ["frida_code_mode*"]
+
+[tool.setuptools.package-data]
+"frida_code_mode" = [
+    "_template/*.json",
+    "_template/src/*.ts",
+    "_template/src/hooks/*.ts",
+    "_skills/*.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

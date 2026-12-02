@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "frida-code-mode": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "frida-code-mode[mcp]",
+        "frida-code-mode-mcp"
+      ]
+    }
+  }
+}

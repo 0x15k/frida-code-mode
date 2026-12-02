@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from frida_code_mode.errors import ToolchainNotFoundError
+from frida_code_mode.workspace import (
+    ensure_managed_workspace,
+    prepare_inline_source,
+    scaffold_workspace,
+)
+
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_bundled_template_and_skill_match_repo_sources():
+    template = _ROOT / "frida_code_mode" / "_template"
+    agent = _ROOT / "agent"
+    assert (template / "src" / "runtime.ts").read_text() == (agent / "src" / "runtime.ts").read_text()
+    assert (template / "tsconfig.json").read_text() == (agent / "tsconfig.json").read_text()
+    assert (template / "package.json").read_text() == (agent / "package.json").read_text()
+    assert (
+        (_ROOT / "frida_code_mode" / "_skills" / "frida_use.md").read_text()
+        == (_ROOT / "skills" / "frida-use" / "SKILL.md").read_text()
+    )
+
+
+def test_scaffold_workspace_respects_overwrite_and_install_deps(tmp_path):
+    target = tmp_path / "ws"
+    scaffold_workspace(target)
+    assert (target / "src" / "runtime.ts").exists()
+    assert (target / "src" / "hooks" / "native-open.ts").exists()
+
+    custom = target / "src" / "index.ts"
+    custom.write_text("// custom\n", encoding="utf-8")
+    scaffold_workspace(target, overwrite=False)
+    assert custom.read_text() == "// custom\n"
+
+    calls: list[list[str]] = []
+
+    def fake_npm(cmd, cwd):
+        calls.append(list(cmd))
+        bin_dir = cwd / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        (bin_dir / "frida-compile").write_text("#!/bin/sh\n")
+        return CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    scaffold_workspace(target, install_deps=True, overwrite=True, npm_runner=fake_npm)
+    assert calls and calls[0][1:] == ["install", "--no-audit", "--no-fund"]
+    assert "runHooks" in custom.read_text()
+
+
+def test_ensure_managed_workspace_symlinks_existing_agent_node_modules(tmp_path):
+    fake_agent = tmp_path / "agent"
+    fc_bin = fake_agent / "node_modules" / ".bin" / "frida-compile"
+    fc_bin.parent.mkdir(parents=True)
+    fc_bin.write_text("#!/bin/sh\n")
+
+    ws = tmp_path / "cached-ws"
+    result = ensure_managed_workspace(ws, repo_agent_dir=fake_agent)
+    assert result == ws.resolve()
+    assert (ws / "node_modules").is_symlink()
+    assert (ws / "node_modules" / ".bin" / "frida-compile").exists()
+
+
+def test_ensure_managed_workspace_runs_npm_and_surfaces_failure(tmp_path):
+    ws = tmp_path / "fresh-ws"
+
+    def fail_npm(cmd, cwd):
+        return CompletedProcess(cmd, 1, stdout="", stderr="network disabled")
+
+    with pytest.raises(ToolchainNotFoundError, match="npm install failed"):
+        ensure_managed_workspace(ws, repo_agent_dir=tmp_path / "absent", npm_runner=fail_npm)
+
+
+def test_prepare_inline_source_wraps_snippets_and_rewrites_module_imports(tmp_path):
+    snippet = 'const addr = Module.findGlobalExportByName("open");\nt.hit({ ok: Boolean(addr) });'
+    s_path = prepare_inline_source(snippet, tmp_path, hook_id="probe")
+    s_text = s_path.read_text()
+    assert 'import Java from "frida-java-bridge";' in s_text
+    assert 'defineHook("probe"' in s_text
+    assert "t.installed();" in s_text
+    assert "runHooks([__inlineHook]" in s_text
+
+    module_code = (
+        'import { defineHook, runHooks } from "./runtime.js";\n'
+        'import { nativeOpenHook } from "./hooks/native-open.js";\n'
+        "runHooks([nativeOpenHook]);\n"
+    )
+    m_path = prepare_inline_source(module_code, tmp_path)
+    m_text = m_path.read_text()
+    assert '"../src/runtime.js"' in m_text
+    assert '"../src/hooks/native-open.js"' in m_text

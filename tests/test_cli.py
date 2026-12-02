@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import frida_code_mode.android as android_pkg
@@ -138,3 +139,47 @@ def test_main_run_streams_events_and_reports_summary(monkeypatch, capsys, tmp_pa
     assert summary["summary"] is True
     assert summary["package"] == package
     assert summary["events"] == summary["hits"] == summary["stats"]["events"] == 1
+
+
+def test_main_init_and_exec(monkeypatch, capsys, tmp_path):
+    ws = tmp_path / "my-hooks"
+    assert cli.main(["init", str(ws)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["workspace"] == str(ws.resolve())
+    assert out["installed_deps"] is False
+    assert (ws / "src" / "runtime.ts").exists()
+
+    entry_out = tmp_path / "built.js"
+    entry_out.write_text("// built\n", encoding="utf-8")
+    compiler = Mock()
+    compiler.return_value.compile.side_effect = lambda e, o, **kw: CompiledAgent.from_path(
+        entry_out, Path(e)
+    )
+    monkeypatch.setattr(cli, "HookCompiler", compiler)
+    runner = Mock()
+    runner.return_value.run.return_value = RunResult(
+        package="com.example.target",
+        agent_sha256="deadbeef",
+        events=[HookEvent(kind=EventKind.HOOK_HIT, hook="inline", data={"ok": True}, seq=0)],
+        stats=SessionStats(events=1),
+    )
+    monkeypatch.setattr(runner_pkg, "CodeModeRunner", runner)
+
+    assert (
+        cli.main(
+            [
+                "exec",
+                "-c",
+                "t.hit({ ok: true });",
+                "--package",
+                "com.example.target",
+                "--project",
+                str(ws),
+                "--no-server",
+            ]
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["data"] == {"ok": True}
+    assert json.loads(captured.err)["hits"] == 1
