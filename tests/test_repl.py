@@ -81,3 +81,80 @@ def test_repl_reports_compile_error_without_crashing(tmp_path):
     repl.run(poll_interval=0.01, max_seconds=0.05)
     assert reloads and "synthetic compile error" in reloads[0][1]
     session.close()
+
+
+def test_repl_rolls_back_when_reloaded_script_emits_frida_error(tmp_path):
+    good = FakeScript(
+        "//good",
+        emissions=[
+            {
+                "type": "send",
+                "payload": {
+                    "_fcm": {"kind": "hook_hit", "hook": "native-open", "seq": 0, "ts": 1},
+                    "path": "/ok",
+                },
+            }
+        ],
+    )
+    bad = FakeScript(
+        "//bad",
+        emissions=[{"type": "error", "description": "ReferenceError: boom"}],
+    )
+    rollback_script = FakeScript("//rolled-back", emissions=[])
+    device = FakeDevice(scripts=[good, bad, rollback_script])
+    session = CodeModeSession(device, _target())
+    session.open()
+
+    out = tmp_path / "build" / "repl-agent.js"
+    compiler = _FakeCompiler(out)
+    reloads = []
+    seen = []
+    repl = WatchRepl(
+        compiler,
+        session,
+        entry=str(tmp_path / "entry.ts"),
+        output=str(out),
+        watch_paths=[tmp_path],
+        on_event=seen.append,
+        on_reload=lambda label, err: reloads.append((label, err)),
+    )
+    repl._rebuild_and_reload()
+    assert reloads[-1] == ("repl-agent", None)
+
+    repl._rebuild_and_reload()
+    assert reloads[-1][0] == "repl-agent"
+    assert reloads[-1][1] is not None
+    assert "rolled back" in reloads[-1][1]
+    assert "ReferenceError: boom" in reloads[-1][1]
+    assert bad.unloaded is True
+    assert rollback_script.loaded is True
+    assert rollback_script.source == "// build 1"
+    session.close()
+
+
+def test_repl_reports_initial_runtime_error_without_prior_revision(tmp_path):
+    bad = FakeScript(
+        "//bad",
+        emissions=[{"type": "error", "description": "TypeError: init failed"}],
+    )
+    device = FakeDevice(scripts=[bad])
+    session = CodeModeSession(device, _target())
+    session.open()
+
+    out = tmp_path / "build" / "repl-agent.js"
+    compiler = _FakeCompiler(out)
+    reloads = []
+    repl = WatchRepl(
+        compiler,
+        session,
+        entry=str(tmp_path / "entry.ts"),
+        output=str(out),
+        watch_paths=[tmp_path],
+        on_reload=lambda label, err: reloads.append((label, err)),
+    )
+    repl._rebuild_and_reload()
+    assert reloads[-1][0] == "repl-agent"
+    assert reloads[-1][1] is not None
+    assert "TypeError: init failed" in reloads[-1][1]
+    assert bad.unloaded is True
+    session.close()

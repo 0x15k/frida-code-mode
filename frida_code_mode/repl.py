@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from .compiler import HookCompiler
-from .events import HookEvent
+from .events import EventKind, HookEvent
 from .session import CodeModeSession
 
 
@@ -55,6 +55,7 @@ class WatchRepl:
         self._on_reload = on_reload or (lambda label, err: None)
         self._select_hooks = select_hooks
         self._label = "repl-agent"
+        self._last_good_source: str | None = None
 
     def _rebuild_and_reload(self) -> None:
         try:
@@ -62,7 +63,27 @@ class WatchRepl:
         except Exception as exc:
             self._on_reload(self._label, str(exc))
             return
+        candidate_source = Path(compiled.path).read_text()
         self._session.reload(compiled, label=self._label, select_hooks=self._select_hooks)
+        immediate = self._session.drain()
+        for event in immediate:
+            self._on_event(event)
+        err_event = next((e for e in immediate if e.kind == EventKind.FRIDA_ERROR), None)
+        if err_event is not None:
+            desc = str(err_event.data.get("description") or "runtime error")
+            if self._last_good_source is not None:
+                Path(compiled.path).write_text(self._last_good_source)
+                self._session.reload(
+                    compiled.path, label=self._label, select_hooks=self._select_hooks
+                )
+                for event in self._session.drain():
+                    self._on_event(event)
+                self._on_reload(self._label, f"runtime error (rolled back): {desc}")
+            else:
+                self._session.unload(self._label)
+                self._on_reload(self._label, f"runtime error: {desc}")
+            return
+        self._last_good_source = candidate_source
         self._on_reload(self._label, None)
 
     def run(self, *, poll_interval: float = 0.5, max_seconds: float | None = None) -> None:

@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
 from pathlib import Path
+from typing import Any
 
 from ..errors import FridaServerError, FridaServerUnavailable
 from .adb import AdbClient
@@ -122,19 +123,46 @@ def _default_fetch(version: str, arch: str, cache_dir: Path) -> Path:
     return cached
 
 
-def _default_probe(adb: AdbClient) -> bool:  # pragma: no cover - requires a device
+def _is_server_port_listening(adb: AdbClient, port: int = 27042) -> bool:
+    """Return True iff the device kernel has a TCP socket listening on `port`.
+
+    Checked via adb (/proc/net/tcp{,6}) BEFORE calling into `frida.get_device()`.
+    On Frida 17 Android USB, calling `get_device()` before `frida-server` binds
+    27042 latches frida-core's in-process USB handle into `access="jailed"` for
+    the remainder of the process lifetime.
+    """
+    needle = f":{port:04X}"
+    out = adb.shell("cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true")
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[1].upper().endswith(needle) and parts[3].upper() == "0A":
+            return True
+    return False
+
+
+def _probe_full_access(adb: AdbClient, *, frida_module: Any | None = None) -> bool:
+    if not _is_server_port_listening(adb):
+        return False
     try:
-        import frida
+        if frida_module is None:
+            import frida as frida_module
 
         device = (
-            frida.get_device(adb.serial, timeout=5000)
+            frida_module.get_device(adb.serial, timeout=5000)
             if adb.serial
-            else frida.get_usb_device(timeout=5)
+            else frida_module.get_usb_device(timeout=5)
         )
+        params = device.query_system_parameters()
+        if not isinstance(params, dict) or params.get("access") != "full":
+            return False
         device.enumerate_processes()
     except Exception:
         return False
     return True
+
+
+def _default_probe(adb: AdbClient) -> bool:  # pragma: no cover - requires a device
+    return _probe_full_access(adb)
 
 
 class FridaServerManager:
@@ -173,6 +201,10 @@ class FridaServerManager:
 
     def _stop(self) -> None:
         self.adb.shell("killall frida-server", root=True)
+        for _ in range(10):
+            if not any(n == "frida-server" for n in self.adb.list_process_names()):
+                return
+            time.sleep(0.1)
 
     def ensure(
         self,
@@ -196,15 +228,29 @@ class FridaServerManager:
         if status.running and force:
             self._stop()
             status = FridaServerStatus(status.installed, False, status.version)
-        if not status.running:
-            local = self._fetch(target, device_arch(self.adb), self._cache_dir)
-            self.adb.push(str(local), REMOTE_PATH)
-            self.adb.shell(f"chmod 755 {REMOTE_PATH}")
+
+        started = False
+
+        def _provision_and_start(cur: FridaServerStatus) -> None:
+            nonlocal started
+            if force or not cur.installed or cur.version != target:
+                local = self._fetch(target, device_arch(self.adb), self._cache_dir)
+                self.adb.push(str(local), REMOTE_PATH)
+                self.adb.shell(f"chmod 755 {REMOTE_PATH}")
             self._start()
+            started = True
+
+        if not status.running:
+            _provision_and_start(status)
 
         deadline = time.monotonic() + start_timeout
         while time.monotonic() < deadline:
             status = self.status()
+            if not status.running and not started:
+                _provision_and_start(status)
+                deadline = time.monotonic() + start_timeout
+                time.sleep(0.5)
+                continue
             if status.running and status.version == target and self._probe(self.adb):
                 return status
             time.sleep(0.5)

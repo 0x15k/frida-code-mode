@@ -276,6 +276,11 @@ class CodeModeSession:
                 agent, label=label, select_hooks=select_hooks, agent_config=agent_config
             )
 
+    def unload(self, label: str) -> None:
+        """Unload a loaded script by label if present."""
+        with self._lock:
+            self._unload(label)
+
     def _unload(self, label: str) -> None:
         remaining: list[_LoadedScript] = []
         for loaded in self._scripts:
