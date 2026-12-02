@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import Mock
 
 import frida_code_mode.android as android_pkg
+import frida_code_mode.runner as runner_pkg
 from frida_code_mode import cli
 from frida_code_mode.android.adb import AdbDevice
+from frida_code_mode.compiler import CompiledAgent
+from frida_code_mode.errors import CompilationError
 from frida_code_mode.events import EventKind, HookEvent
+from frida_code_mode.runner import RunResult
+from frida_code_mode.session import SessionStats
 
 
 def test_parser_builds_run_config_from_args():
@@ -56,3 +62,79 @@ def test_cmd_devices_handles_none(monkeypatch, capsys):
     rc = cli._cmd_devices(cli.build_parser().parse_args(["devices"]))
     assert rc == 0
     assert "No adb devices" in capsys.readouterr().out
+
+
+def test_main_compile_reports_artifact(monkeypatch, capsys, tmp_path):
+    entry = tmp_path / "hook.ts"
+    output = tmp_path / "agent.js"
+    output.write_text("// compiled agent\n", encoding="utf-8")
+    artifact = CompiledAgent.from_path(output, entry)
+    compiler = Mock()
+    compiler.return_value.compile.return_value = artifact
+    monkeypatch.setattr(cli, "HookCompiler", compiler)
+
+    assert (
+        cli.main(
+            ["compile", str(entry), "-o", str(output), "--project", str(tmp_path), "--no-typecheck"]
+        )
+        == 0
+    )
+
+    compiler.assert_called_once_with(tmp_path)
+    compiler.return_value.compile.assert_called_once_with(str(entry), str(output), typecheck=False)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "path": str(output),
+        "sha256": artifact.sha256,
+        "size_bytes": artifact.size_bytes,
+    }
+    assert captured.err == ""
+
+
+def test_main_reports_compile_error(monkeypatch, capsys, tmp_path):
+    compiler = Mock()
+    compiler.return_value.compile.side_effect = CompilationError("compilation failed")
+    monkeypatch.setattr(cli, "HookCompiler", compiler)
+
+    assert cli.main(["compile", str(tmp_path / "hook.ts"), "-o", str(tmp_path / "agent.js")]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: compilation failed\n"
+
+
+def test_main_run_streams_events_and_reports_summary(monkeypatch, capsys, tmp_path):
+    package = "com.example.target"
+    agent = tmp_path / "agent.js"
+    event = HookEvent(kind=EventKind.HOOK_HIT, hook="sample", data={"value": 1}, seq=1)
+    runner = Mock()
+    runner.return_value.run.return_value = RunResult(
+        package=package,
+        agent_sha256=None,
+        events=[event],
+        stats=SessionStats(events=1),
+    )
+    monkeypatch.setattr(runner_pkg, "CodeModeRunner", runner)
+
+    assert (
+        cli.main(
+            ["run", str(agent), "--package", package, "--project", str(tmp_path), "--no-server"]
+        )
+        == 0
+    )
+
+    runner.assert_called_once_with(agent_project_dir=tmp_path)
+    runner.return_value.run.assert_called_once()
+    config, agent_path = runner.return_value.run.call_args.args
+    assert config.target.package == package
+    assert config.ensure_server is False
+    assert agent_path == agent
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["kind"] == "hook_hit"
+    assert payload["hook"] == "sample"
+    assert payload["data"] == {"value": 1}
+    summary = json.loads(captured.err)
+    assert summary["summary"] is True
+    assert summary["package"] == package
+    assert summary["events"] == summary["hits"] == summary["stats"]["events"] == 1

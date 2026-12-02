@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
 ### Added
 - REPL: a hot-reloaded agent that raises a runtime error is automatically rolled
   back to the last known-good compiled source (or unloaded when there is no prior
@@ -27,4 +29,5 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to actually exit (SIGTERM race), and `ensure()` re-provisions and resets the
   start deadline when the server is not yet running.
 
-[Unreleased]: https://github.com/0x15k/frida-code-mode/commits/main
+[Unreleased]: https://github.com/0x15k/frida-code-mode/compare/v0.1.0...main
+[0.1.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.1.0
