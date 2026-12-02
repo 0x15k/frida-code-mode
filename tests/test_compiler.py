@@ -56,6 +56,51 @@ def test_compile_success_hashes_output(tmp_path):
     assert agent.path.read_text() == "// compiled bytes"
 
 
+def _writing_runner(captured: dict):
+    def runner(cmd, cwd):
+        captured["cmd"] = list(cmd)
+        captured["cwd"] = cwd
+        out = Path(cmd[cmd.index("-o") + 1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("// compiled")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    return runner
+
+
+def test_entry_relative_to_cwd_is_not_duplicated(tmp_path, monkeypatch):
+    # Reproduces the CLI bug: entry given relative to the repo root while the
+    # project dir is <repo>/agent must NOT become <repo>/agent/agent/...
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent" / "examples").mkdir(parents=True)
+    (tmp_path / "agent" / "examples" / "x.ts").write_text("export const x = 1;")
+    captured: dict = {}
+    comp = HookCompiler(
+        tmp_path / "agent", resolver=lambda _: ["frida-compile"], runner=_writing_runner(captured)
+    )
+    agent = comp.compile("agent/examples/x.ts", "build/out.js")
+    assert agent.source_entry == tmp_path / "agent" / "examples" / "x.ts"
+    assert "agent/agent" not in " ".join(captured["cmd"])
+
+
+def test_entry_relative_to_project_still_resolves(tmp_path):
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples" / "x.ts").write_text("export const x = 1;")
+    captured: dict = {}
+    comp = HookCompiler(
+        tmp_path, resolver=lambda _: ["frida-compile"], runner=_writing_runner(captured)
+    )
+    agent = comp.compile("examples/x.ts", "build/out.js")
+    assert agent.source_entry == tmp_path / "examples" / "x.ts"
+
+
+def test_entry_not_found_names_both_candidates(tmp_path):
+    comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"])
+    with pytest.raises(CompilationError) as ei:
+        comp.compile("nope/x.ts", "out.js")
+    assert "relative to project" in str(ei.value) and "relative to cwd" in str(ei.value)
+
+
 @pytest.mark.skipif(
     not (AGENT_DIR / "node_modules" / ".bin" / "frida-compile").exists(),
     reason="agent toolchain not installed (run `npm install` in agent/)",

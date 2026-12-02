@@ -64,13 +64,22 @@ class CodeModeRunner:
     ) -> RunResult:
         """Execute one run end to end and return the collected events.
 
-        Order: open transport -> (Android) ensure frida-server -> spawn/attach
+        Order: (Android) ensure frida-server -> open transport -> spawn/attach
         -> load agent -> resume -> stream for `duration` -> tear down.
+
+        frida-server is ensured BEFORE the transport opens, deliberately. With a
+        dead frida-server, `frida.get_usb_device()` still returns a (jailed)
+        device whose `enumerate_processes()` answers, so the transport would
+        cache that privilege-less handle; a later `spawn()` then fails with
+        "need Gadget ... jailed Android" even though we have since started
+        frida-server. Bringing the server up first means the handle the
+        transport verifies and caches is the rooted one. (The manager uses adb,
+        not the Frida device, so it has no dependency on the transport.)
         """
         transport = self._transport_factory(config.transport, frida_module=self._frida)
+        self._maybe_ensure_server(config)
         transport.start()
         try:
-            self._maybe_ensure_server(config)
             device = transport.device
             reacquire = getattr(transport, "reacquire", None)
             session = CodeModeSession(device, config.target, reacquire=reacquire)

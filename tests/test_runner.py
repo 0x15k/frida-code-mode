@@ -62,6 +62,39 @@ def test_runner_end_to_end_with_fakes(tmp_path):
     assert any(e.kind == EventKind.AGENT_READY for e in result.events)
 
 
+def test_server_is_ensured_before_transport_starts(tmp_path):
+    """Regression: with a dead frida-server, starting the transport first caches
+    a jailed device handle that later spawn() cannot use. frida-server must be
+    ensured BEFORE the transport opens."""
+    order: list[str] = []
+
+    class _RecordingTransport(_FakeTransport):
+        def start(self):
+            order.append("transport.start")
+            return super().start()
+
+    device = FakeDevice(scripts=[FakeScript("//c", emissions=[])])
+    transport = _RecordingTransport(device)
+    agent = tmp_path / "agent.js"
+    agent.write_text("// compiled agent placeholder")
+
+    class _Mgr:
+        def ensure(self, version=None):
+            order.append("server.ensure")
+
+    runner = CodeModeRunner(
+        transport_factory=lambda cfg, frida_module=None: transport,
+        server_manager_factory=lambda cfg: _Mgr(),
+    )
+    config = RunConfig(
+        target=TargetConfig(platform=Platform.ANDROID, package="com.sample.app"),
+        duration=0.1,
+        ensure_server=True,
+    )
+    runner.run(config, str(agent))
+    assert order.index("server.ensure") < order.index("transport.start")
+
+
 def test_runner_invokes_server_manager_when_enabled(tmp_path):
     device = FakeDevice(scripts=[FakeScript("//c", emissions=[])])
     transport = _FakeTransport(device)

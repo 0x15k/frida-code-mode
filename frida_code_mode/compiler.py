@@ -102,9 +102,7 @@ class HookCompiler:
         Returns a `CompiledAgent` carrying the output's sha256 for later
         integrity pinning.
         """
-        entry_path = (self.project_dir / entry) if not Path(entry).is_absolute() else Path(entry)
-        if not entry_path.exists():
-            raise CompilationError(f"Hook entry not found: {entry_path}")
+        entry_path = self._resolve_entry(entry)
         output_path = (
             (self.project_dir / output) if not Path(output).is_absolute() else Path(output)
         )
@@ -131,3 +129,30 @@ class HookCompiler:
                 f"frida-compile reported success but produced no output at {output_path}"
             )
         return CompiledAgent.from_path(output_path, entry_path)
+
+    def _resolve_entry(self, entry: str | Path) -> Path:
+        """Resolve a hook entry to an existing file without duplicating the
+        project directory.
+
+        A relative entry may be given relative to the current working directory
+        (e.g. `agent/examples/x.ts` run from the repo root) OR relative to the
+        agent project dir (e.g. `examples/x.ts` with `--project agent`). Blindly
+        joining `project_dir / entry` turns the first form into
+        `<repo>/agent/agent/examples/x.ts`. So: absolute wins; otherwise prefer
+        the project-relative path when it exists, then the cwd-relative path,
+        and only then fail — naming both candidates.
+        """
+        cand = Path(entry)
+        if cand.is_absolute():
+            if not cand.exists():
+                raise CompilationError(f"Hook entry not found: {cand}")
+            return cand
+        project_rel = self.project_dir / entry
+        if project_rel.exists():
+            return project_rel
+        if cand.exists():
+            return cand.resolve()
+        raise CompilationError(
+            f"Hook entry not found. Tried {project_rel} (relative to project) "
+            f"and {cand.resolve()} (relative to cwd)."
+        )
