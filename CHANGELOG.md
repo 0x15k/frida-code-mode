@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Install a compatible MCP Python SDK and verify the built wheel over stdio in CI.
+- Resolve relative CLI and MCP project paths and include TypeScript diagnostics in
+  compile errors.
+- Return a failing exit status from `run` and `exec` when the agent reports an error.
+- Restore the previous loaded source and configuration after a failed REPL or MCP
+  reload. The REPL now observes asynchronous startup errors.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

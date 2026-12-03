@@ -1,6 +1,6 @@
 # frida-code-mode
 
-**True Code Mode for Frida 17** — write or stream **TypeScript** instrumentation, compile automatically with `frida-compile`, run on Android or iOS with self-healing `frida-server` + transport lifecycle, and receive **compact, attributed telemetry** without `CONNECTION_CLOSED`.
+**Code Mode for Frida 17** — write **TypeScript** instrumentation, compile it with `frida-compile`, run it on Android or iOS, and receive attributed telemetry. The MCP server supports persistent sessions and Android can provision or recover `frida-server`.
 
 Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled after `use_figma` and Playwright `run_code`), as a **human pentester CLI & live REPL** (`init` / `exec` / `repl`), or as a **Python SDK** embedded into DAST pipelines.
 
@@ -15,8 +15,8 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 | **LLM / context surface** | 25–40 atomic tools dumping raw class/export lists into context | One `use_frida(code=...)` tool + inline filtering on-device + `max_events` cap |
 | **Frida 17 runtime bridges** | Raw `Java.perform(...)` throws `ReferenceError: Java is not defined` | Bundles `frida-java-bridge` / `frida-objc-bridge` once via `frida-compile -c` |
 | **Multi-hook Java safety** | Two bridge scripts in one process collide to **0 events** | Single-bundle `runHooks([...])` composition + per-hook `_fcm` attribution |
-| **Live iteration** | Re-spawns target or loses state on every change | Persistent `session_id` hot-reloads in the **same PID** (<1s) |
-| **Broken hook recovery** | Crashes session or tears down client (`CONNECTION_CLOSED`) | Automatic **rollback** to last known-good bundle keeping the target alive |
+| **Live iteration** | Re-spawns target or loses state on every change | Persistent `session_id` hot-reloads in the **same PID** |
+| **Broken hook recovery** | Crashes session or tears down client (`CONNECTION_CLOSED`) | **Rollback** to the previous bundle after a detected startup error |
 | **`frida-server` drops** | Fails mid-session; requires manual `adb` restarts | Verified TCP port + `access="full"` round-trip probe + automatic recovery |
 
 ---
@@ -25,7 +25,7 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 
 ### 1. As an AI Agent Plugin or MCP Server (Claude Code, Antigravity, Cursor, Gemini CLI)
 
-Add the MCP server with zero repository cloning (`uvx` caches the managed TypeScript workspace automatically):
+Once the package is published to PyPI, start the MCP server with `uvx`. Node.js and npm are required for TypeScript compilation, and the server caches its managed workspace automatically.
 
 ```json
 {
@@ -38,7 +38,14 @@ Add the MCP server with zero repository cloning (`uvx` caches the managed TypeSc
 }
 ```
 
-Or install the repository directly as a **Plugin** (includes `plugin.json`, `.claude-plugin/plugin.json`, `gemini-extension.json`, `mcp_config.json`, and `skills/frida-use/SKILL.md` so the agent gets both the MCP tools and the Frida 17 rules together).
+The bundled plugin manifests use the same PyPI command. To try a checkout before publication, build a wheel and point the MCP client at it:
+
+```bash
+python -m build
+uvx --from '/absolute/path/to/frida_code_mode-0.1.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
+```
+
+The MCP server uses the Python SDK v1. The `[mcp]` extra installs a compatible version.
 
 Typical agent loop via `use_frida`:
 1. `use_frida(package="com.example.target", description="Trace libc open()", code="...", keep_alive=True)` -> returns `session_id` and live `pid`.
@@ -68,7 +75,7 @@ frida-code-mode init ./my-hooks --install
 frida-code-mode repl ./my-hooks/src/index.ts --package com.example.target --serial emulator-5554
 ```
 
-`run` and `exec` stream one attributed JSON event per line (NDJSON) to `stdout` and a summary line to `stderr`. No target is ever defaulted — `--package` is always explicit.
+`run` and `exec` write attributed NDJSON to `stdout` after the observation window and a summary, including the error count, to `stderr`. They exit with status 1 if the agent reports a hook or Frida error. The REPL emits events live and restores the previous revision when Frida reports an error during the two-second startup window. Pass the target explicitly with `--package`.
 
 ### 3. Embedded as a Python SDK in Your Project (DAST / CI / Security Tools)
 
