@@ -108,18 +108,35 @@ export interface Hook {
   readonly id: string;
   /** Attach interceptors / bridge handlers. Called once, after the bridge is ready. */
   install(t: Telemetry, config: HookConfig): void | Promise<void>;
+  /**
+   * When true, this hook installs SYNCHRONOUSLY at script load — while a
+   * spawned process is still paused at the gate, before `resume()` and before
+   * any host `fcm:config`. Use it for native-only interception that must be
+   * armed before the app's own early initialization runs (e.g. a jailbreak or
+   * anti-debug check in an iOS `didFinishLaunching`, which a main-queue-deferred
+   * hook would miss). An early hook must do only native `Interceptor` / `Module`
+   * work: it must NOT call into a language bridge (ObjC / Java) at install time,
+   * since messaging the runtime at the spawn-gate crashes the target. It also
+   * receives neither per-run config nor hook selection — an early hook always
+   * runs. Deferred (non-early) hooks are unaffected and keep the bridge-safe
+   * install path.
+   */
+  readonly early?: boolean;
 }
 
 /**
  * Declare a hook. The body receives a `Telemetry` already bound to the hook id
  * and the per-run config. Throwing inside `install` is reported as a
- * `hook_error` and never takes down sibling hooks.
+ * `hook_error` and never takes down sibling hooks. Pass `{ early: true }` for a
+ * native-only hook that must install at load, before a spawned target resumes
+ * (see `Hook.early`).
  */
 export function defineHook(
   id: string,
   install: (t: Telemetry, config: HookConfig) => void | Promise<void>,
+  options: { early?: boolean } = {},
 ): Hook {
-  return { id, install };
+  return { id, install, early: options.early };
 }
 
 /** True when the Android Java bridge is importable and live in this process. */
@@ -166,34 +183,49 @@ export interface RunOptions {
  * the same process when either uses a language bridge.
  */
 export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
-  // The host may restrict which hooks run this session by posting
-  // `{ type: "fcm:select", hooks: [...] }`. Default: run all.
-  let selected = hooks;
+  const earlyHooks = hooks.filter((h) => h.early);
+  const deferredHooks = hooks.filter((h) => !h.early);
+
+  // The host may restrict which DEFERRED hooks run this session by posting
+  // `fcm:config` with a `hooks` list. Default: run every deferred hook. Early
+  // hooks are not subject to selection — they always run.
+  let selected = deferredHooks;
   let config: HookConfig = {};
 
-  const installAll = (): void => {
-    for (const hook of selected) {
-      const t = new Telemetry(hook.id);
-      try {
-        const maybe = hook.install(t, config);
-        if (maybe && typeof (maybe as Promise<void>).then === "function") {
-          (maybe as Promise<void>).catch((e: unknown) => t.error(String(e)));
-        }
-      } catch (e) {
-        t.error(String(e));
+  const installOne = (hook: Hook, cfg: HookConfig): void => {
+    const t = new Telemetry(hook.id);
+    try {
+      const maybe = hook.install(t, cfg);
+      if (maybe && typeof (maybe as Promise<void>).then === "function") {
+        (maybe as Promise<void>).catch((e: unknown) => t.error(String(e)));
       }
+    } catch (e) {
+      t.error(String(e));
     }
-    emit("agent_ready", null, { hooks: selected.map((h) => h.id) });
   };
 
-  // `recv` lets the host post per-run config and hook selection before install,
-  // keeping app-specific values out of the compiled artifact.
+  const installAll = (): void => {
+    for (const hook of selected) installOne(hook, config);
+    emit("agent_ready", null, {
+      hooks: selected.map((h) => h.id),
+      early: earlyHooks.map((h) => h.id),
+    });
+  };
+
+  // Early hooks install NOW, synchronously, while a spawned target is still
+  // paused at the gate — before `resume()` and before `fcm:config` — so their
+  // native interception is armed ahead of the app's own early initialization.
+  // They run with empty config and are never filtered by selection.
+  for (const hook of earlyHooks) installOne(hook, {});
+
+  // `recv` lets the host post per-run config and hook selection before the
+  // deferred hooks install, keeping app-specific values out of the artifact.
   recv("fcm:config", (message: { payload?: { config?: HookConfig; hooks?: string[] } }) => {
     const payload = message.payload ?? {};
     if (payload.config) config = payload.config;
     if (Array.isArray(payload.hooks) && payload.hooks.length > 0) {
       const wanted = new Set(payload.hooks);
-      selected = hooks.filter((h) => wanted.has(h.id));
+      selected = deferredHooks.filter((h) => wanted.has(h.id));
     }
     start();
   });
