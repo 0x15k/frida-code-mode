@@ -10,7 +10,7 @@ These GIFs capture live MCP output from Secure Notes on an Android emulator and 
 
 | Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
 |---|---|
-| ![Live Secure Notes screen and MCP output on Android showing native early and Java hooks, reload and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing No Escape attach, an ObjC diagnostic and rollback](docs/assets/ios-code-mode.gif) |
+| ![Live Secure Notes screen and MCP output on Android showing native early and Java hooks, reload and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing No Escape cold start, native early and ObjC diagnostics, and rollback](docs/assets/ios-code-mode.gif) |
 
 [Original Android screen recording](docs/assets/demo.gif)
 

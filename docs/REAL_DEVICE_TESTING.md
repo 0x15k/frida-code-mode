@@ -77,9 +77,9 @@ fresh events from the restored revision in the same PID.
   early hook emits first and a deferred Java hook reads the length of a synthetic
   string. `agent_ready` lists both hooks separately.
 - [No Escape on an iPhone X with iOS 16.7.16](assets/ios-code-mode.gif).
-  The MCP attaches to the running app over USB. A main-thread ObjC probe
-  reads the length of a synthetic string, then a separate revision deliberately
-  fails. `drain_session` confirms the previous revision emits again in the
+  The MCP starts the closed app over USB. A native early hook emits first. A
+  main-thread ObjC probe reads the length of a synthetic string, then a separate
+  revision deliberately fails. `drain_session` confirms the previous revision emits again in the
   same PID. The demo leaves the app running.
 
 A separate cold-start check on the Swift fixture verified the early hook,
