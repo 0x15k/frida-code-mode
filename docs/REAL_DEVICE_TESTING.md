@@ -76,8 +76,12 @@ fresh events from the restored revision in the same PID.
   The capture shows the actual app screen alongside the MCP output. A native
   early hook emits first and a deferred Java hook reads the length of a synthetic
   string. `agent_ready` lists both hooks separately.
-- [iPhone X on iOS 16.7.16](assets/ios-code-mode.gif). The installed Swift
-  fixture starts from `use_frida`. The native early hook emits first, the ObjC
-  observer verifies it is on the main thread, and the Swift bridge reflects
-  `SmokeReading` before the test deliberately exercises rollback. All three
-  checks run in one bundle.
+- [No Escape on an iPhone X with iOS 16.7.16](assets/ios-code-mode.gif).
+  The MCP attaches to the running app over USB. A main-thread ObjC probe
+  reads the length of a synthetic string, then a separate revision deliberately
+  fails. `drain_session` confirms the previous revision emits again in the
+  same PID. The demo leaves the app running.
+
+A separate cold-start check on the Swift fixture verified the early hook,
+main-queue ObjC install, reflection of `SmokeReading` and rollback in one
+session on the same iPhone.
