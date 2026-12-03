@@ -6,6 +6,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `defineHook(id, fn, { early: true })`: a native-only hook that installs
+  synchronously at script load, while a spawned target is still paused — before
+  `resume()` and before the host posts config — so early-boot interception is
+  armed in time (e.g. an iOS jailbreak / anti-debug check that runs in
+  `didFinishLaunching`, which a main-queue-deferred hook would miss). `runHooks`
+  installs early hooks first, then the deferred hooks on the existing
+  bridge-safe path; `agent_ready` now reports both the `hooks` and `early` sets.
+  Early hooks must do only native `Interceptor` / `Module` work and are not
+  subject to hook selection.
+
 ### Fixed
 - Install a compatible MCP Python SDK and verify the built wheel over stdio in CI.
 - Resolve relative CLI and MCP project paths and include TypeScript diagnostics in

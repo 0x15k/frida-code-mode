@@ -46,6 +46,15 @@ Use `use_frida` to compile TypeScript with `frida-compile` and execute it inside
 
      runHooks([probe], { objc: ObjC as any });
      ```
+   - For native-only interception that must run **before a spawned app's own
+     early init** (an iOS check in `didFinishLaunching`, anti-debug at boot),
+     mark the hook `early`: `defineHook(id, fn, { early: true })`. Early hooks
+     install synchronously at load — while the target is still paused, before
+     `resume()` and before config — so use only native `Interceptor` / `Module`
+     work in them (no ObjC/Java bridge calls, which crash at the gate), and they
+     always run (no per-run config or selection). Mix them freely with deferred
+     hooks in one `runHooks([early, deferred], { objc: ObjC as any })` call;
+     `agent_ready` reports both sets.
 2. **Never load two separate `frida-java-bridge` scripts into one process.** Two compiled bridge bundles collide to **zero events**. Always combine multiple Java hooks in one `runHooks([hookA, hookB], { java: Java as any })` call. The same single-bundle rule applies to `frida-objc-bridge` on iOS.
 3. **Removed Frida 16 APIs:**
    - Replace `Module.findExportByName(null, name)` with `Module.findGlobalExportByName(name)` (the old form throws `TypeError`).
