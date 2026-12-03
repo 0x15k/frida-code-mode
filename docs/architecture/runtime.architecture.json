@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Frida Code Mode runtime",
+    "output": "docs/architecture/runtime.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/0x15k/frida-code-mode",
+      "revision": "77c2368613409e051530e0b582157738a5a1bc02"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "mcp",
+      "type": "backend",
+      "label": "MCP controller",
+      "sublabel": "TypeScript + session ID",
+      "sources": [
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 250,
+          "end_line": 272
+        },
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 480,
+          "end_line": 527
+        }
+      ]
+    },
+    {
+      "id": "compiler",
+      "type": "backend",
+      "label": "HookCompiler",
+      "sublabel": "Local Frida bundle",
+      "sources": [
+        {
+          "path": "frida_code_mode/compiler.py",
+          "line": 91,
+          "end_line": 136
+        }
+      ]
+    },
+    {
+      "id": "session",
+      "type": "backend",
+      "label": "CodeModeSession",
+      "sublabel": "Process lifecycle and events",
+      "sources": [
+        {
+          "path": "frida_code_mode/session.py",
+          "line": 119,
+          "end_line": 157
+        },
+        {
+          "path": "frida_code_mode/session.py",
+          "line": 245,
+          "end_line": 265
+        },
+        {
+          "path": "frida_code_mode/session.py",
+          "line": 305,
+          "end_line": 360
+        }
+      ]
+    },
+    {
+      "id": "transport",
+      "type": "cloud",
+      "label": "Frida transport",
+      "sublabel": "USB, remote or SSH",
+      "sources": [
+        {
+          "path": "frida_code_mode/transport/__init__.py",
+          "line": 25,
+          "end_line": 40
+        }
+      ]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent in the target process",
+      "sublabel": "GumJS + imported bridges",
+      "sources": [
+        {
+          "path": "agent/src/runtime.ts",
+          "line": 189,
+          "end_line": 223
+        },
+        {
+          "path": "agent/src/runtime.ts",
+          "line": 237,
+          "end_line": 255
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "mcp-compiler",
+      "from": "mcp",
+      "to": "compiler",
+      "label": "Compile TypeScript"
+    },
+    {
+      "id": "mcp-session",
+      "from": "mcp",
+      "to": "session",
+      "label": "Start or reload"
+    },
+    {
+      "id": "session-transport",
+      "from": "session",
+      "to": "transport",
+      "label": "Use device handle"
+    },
+    {
+      "id": "transport-agent",
+      "from": "transport",
+      "to": "agent",
+      "label": "Connect over Frida"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Host",
+      "items": [
+        "The MCP controller compiles on the host and retains the session handle.",
+        "The session snapshots the active source and configuration for rollback."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Target process",
+      "items": [
+        "runHooks composes hooks in one bundle and selects a Java, ObjC, or direct install path.",
+        "Events sent from the agent are collected by CodeModeSession and returned to the caller."
+      ]
+    }
+  ]
+}

@@ -142,6 +142,8 @@ The Python side parses this into `HookEvent` (`kind`, `hook`, `seq`, `agent_ts`,
 
 ## Architecture
 
+See the [source-backed architecture and interactive map](docs/architecture/README.md).
+
 ```text
 frida_code_mode/
   workspace.py       Embedded TS template + auto-cached workspace + inline snippet wrapper
