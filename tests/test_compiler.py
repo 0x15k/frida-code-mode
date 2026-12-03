@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from frida_code_mode.compiler import CompiledAgent, HookCompiler
+import frida_code_mode.compiler as compiler_module
+from frida_code_mode.compiler import CompiledAgent, HookCompiler, _resolve_frida_compile
 from frida_code_mode.errors import CompilationError, ToolchainNotFoundError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
@@ -146,3 +147,70 @@ def test_real_frida_compile_native_only(tmp_path):
     assert "_fcm" in text  # the attribution envelope is present
     assert "findGlobalExportByName" in text  # Frida-17-correct symbol lookup
     assert "ClassFactory" not in text  # native-only must NOT drag in the Java bridge
+
+
+# -- toolchain resolution and compile failure paths ------------------------
+
+
+def test_resolve_frida_compile_prefers_path_executable(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        compiler_module.shutil, "which",
+        lambda name: "/usr/bin/frida-compile" if name == "frida-compile" else None,
+    )
+    assert _resolve_frida_compile(tmp_path) == ["/usr/bin/frida-compile"]
+
+
+def test_resolve_frida_compile_falls_back_to_npx(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        compiler_module.shutil, "which",
+        lambda name: "/usr/bin/npx" if name == "npx" else None,
+    )
+    assert _resolve_frida_compile(tmp_path) == ["/usr/bin/npx", "--no-install", "frida-compile"]
+
+
+def test_resolve_frida_compile_raises_when_toolchain_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(compiler_module.shutil, "which", lambda name: None)
+    with pytest.raises(ToolchainNotFoundError):
+        _resolve_frida_compile(tmp_path)
+
+
+def test_compile_runner_missing_executable_is_toolchain_error(tmp_path):
+    (tmp_path / "a.ts").write_text("export const x = 1;")
+
+    def runner(cmd, cwd):
+        raise FileNotFoundError("frida-compile missing")
+
+    comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"], runner=runner)
+    with pytest.raises(ToolchainNotFoundError):
+        comp.compile("a.ts", "out.js")
+
+
+def test_compile_success_without_output_is_error(tmp_path):
+    (tmp_path / "a.ts").write_text("export const x = 1;")
+
+    def runner(cmd, cwd):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"], runner=runner)
+    with pytest.raises(CompilationError, match="produced no output"):
+        comp.compile("a.ts", "out.js")
+
+
+def test_compile_with_absolute_entry_outside_project(tmp_path):
+    external = tmp_path / "outside"
+    external.mkdir()
+    entry = external / "x.ts"
+    entry.write_text("export const x = 1;")
+    project = tmp_path / "proj"
+    project.mkdir()
+    captured: dict = {}
+    comp = HookCompiler(project, resolver=lambda _: ["frida-compile"], runner=_writing_runner(captured))
+    agent = comp.compile(entry, "build/out.js")
+    assert str(entry) in " ".join(captured["cmd"])
+    assert agent.source_entry == entry
+
+
+def test_resolve_entry_absolute_missing_raises(tmp_path):
+    comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"])
+    with pytest.raises(CompilationError, match="Hook entry not found"):
+        comp.resolve_entry(tmp_path / "ghost.ts")

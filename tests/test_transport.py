@@ -366,3 +366,55 @@ def test_ssh_context_manager_starts_and_stops():
         assert active is transport
         assert active.status().state == TransportState.READY
     assert transport.status().state == TransportState.STOPPED
+
+
+# -- local usb transport: binding load, readiness, failure wrapping --------
+
+
+def test_local_load_frida_imports_binding_when_absent():
+    pytest.importorskip("frida")
+    transport = LocalUsbTransport()
+    assert transport._load_frida() is transport._frida is not None
+
+
+def test_local_device_property_raises_before_ready():
+    transport = LocalUsbTransport(frida_module=_FakeFrida(_Dev()))
+    with pytest.raises(TransportError, match="not ready"):
+        _ = transport.device
+
+
+def test_local_start_is_idempotent_when_ready():
+    transport = LocalUsbTransport(frida_module=_FakeFrida(_Dev()))
+    transport.start()
+    assert transport.start().state == TransportState.READY
+    transport.stop()
+
+
+def test_local_start_wraps_unexpected_error():
+    class _Boom:
+        def get_usb_device(self, timeout=None):
+            raise ValueError("usb exploded")
+
+    transport = LocalUsbTransport(frida_module=_Boom())
+    with pytest.raises(TransportError, match="Could not open USB device") as raised:
+        transport.start()
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert transport.status().state == TransportState.FAILED
+
+
+def test_local_start_propagates_transport_error():
+    class _Boom:
+        def get_usb_device(self, timeout=None):
+            raise TransportError("no usb device present")
+
+    transport = LocalUsbTransport(frida_module=_Boom())
+    with pytest.raises(TransportError, match="no usb device present"):
+        transport.start()
+
+
+def test_local_context_manager_starts_and_stops():
+    transport = LocalUsbTransport(frida_module=_FakeFrida(_Dev()))
+    with transport as active:
+        assert active is transport
+        assert active.status().state == TransportState.READY
+    assert transport.status().state == TransportState.STOPPED
