@@ -6,11 +6,11 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 
 ## Device demos
 
-These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs load a hook with an intentional runtime error, then verify rollback in the same process. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
+These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs intercept a library method, report its input and return value, then verify same-PID reload and rollback. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
 
 | Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
 |---|---|
-| ![Live Android MCP capture showing Secure Notes, native early and Java hooks, and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing No Escape cold start, native early and ObjC diagnostics, and rollback](docs/assets/ios-code-mode.gif) |
+| ![Live MCP capture of StringBuilder.reverse calls in Secure Notes, with reload and rollback](docs/assets/android-code-mode.gif) | ![Live MCP capture of NSString substringFromIndex calls in No Escape, with reload and rollback](docs/assets/ios-code-mode.gif) |
 
 ---
 

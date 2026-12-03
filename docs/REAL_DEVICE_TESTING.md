@@ -67,19 +67,18 @@ PACKAGE=com.android.settings    # an authorized target
 
 ## Recorded MCP checks
 
-The GIFs capture terminal output as each test runs against the installed MCP
-server. Each test invokes `use_frida`, prints selected device events as the
-call returns, and loads a hook that throws on purpose. The test passes when
-`drain_session` returns fresh events from the restored revision in the same PID.
+The GIFs show actual `hook_hit` events from intercepted calls inside the app
+process. The test agent generates the input strings and lets the original
+methods run. Each run records a hit on v1, another after reloading v2, and a
+fresh hit from v2 after a deliberately failing third revision. The PID stays
+the same throughout.
 
 - [Secure Notes on an Android API 31 emulator](assets/android-code-mode.gif).
-  A native early hook emits first and a deferred Java hook reads the length
-  of a synthetic string. `agent_ready` lists both hooks separately.
+  The Java hook observes `StringBuilder.reverse()` turn `FCM-v1-demo` into
+  `omed-1v-MCF`. After reload and rollback, it observes the equivalent v2 call.
 - [No Escape on an iPhone X with iOS 16.7.16](assets/ios-code-mode.gif).
-  The MCP starts the closed app over USB. A native early hook emits first. A
-  main-thread ObjC probe reads the length of a synthetic string, then a separate
-  revision deliberately fails. `drain_session` confirms the previous revision emits again in the
-  same PID. The demo leaves the app running.
+  The ObjC hook observes `NSString -substringFromIndex:` turn `FCM-v1-demo`
+  into `v1-demo`. After reload and rollback, it observes the equivalent v2 call.
 
 A separate cold-start check on the Swift fixture verified the early hook,
 main-queue ObjC install, reflection of `SmokeReading` and rollback in one
