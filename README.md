@@ -6,11 +6,11 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 
 ## Device demos
 
-These short GIFs summarize actual MCP responses from an Android emulator and an iPhone. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
+These GIFs capture terminal output as the installed MCP server runs tests on an Android emulator and an iPhone X. Each run starts the app, installs early and deferred hooks, and verifies rollback in the same process. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
 
 | Android API 31 | iOS 16.7.16 |
 |---|---|
-| ![Android MCP replay showing Java, same-PID reload and rollback](docs/assets/android-code-mode.gif) | ![iOS MCP replay showing ObjC, same-PID reload and Swift type reflection](docs/assets/ios-code-mode.gif) |
+| ![Live Android MCP capture showing native early and Java hooks, reload and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing native early, ObjC, Swift reflection and rollback](docs/assets/ios-code-mode.gif) |
 
 [Original Android screen recording](docs/assets/demo.gif)
 

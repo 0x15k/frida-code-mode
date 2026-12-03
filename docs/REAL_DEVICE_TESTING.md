@@ -67,13 +67,16 @@ PACKAGE=com.android.settings    # an authorized target
 
 ## Recorded MCP checks
 
-The [Android replay](assets/android-code-mode.gif) shows a synthetic TypeScript
-probe on an API 31 emulator, followed by a Java call, a failing revision and
-new events from the previous revision in the same PID.
+The GIFs capture terminal output as each test runs against the installed MCP
+server. Each test invokes `use_frida`, prints selected device events as the
+call returns, submits a failing revision, and checks `drain_session` for
+fresh events from the restored revision in the same PID.
 
-The [iOS replay](assets/ios-code-mode.gif) combines two runs on an iPhone with
-iOS 16.7.16. An ObjC probe called Foundation with a synthetic string and passed
-spawn, attach, reload and rollback checks. A separate cold start of the Swift
-fixture returned `Swift.available: true` and found `SmokeReading` in the
-`FCMSwiftFixture` module by using the imported `frida-swift-bridge`. Swift
-reflection and the ObjC rollback were observed in separate sessions.
+- [Android API 31 emulator](assets/android-code-mode.gif). A native early hook
+  emits first. A deferred Java hook reads the length of a synthetic string.
+  `agent_ready` lists the early and deferred hooks separately.
+- [iPhone X on iOS 16.7.16](assets/ios-code-mode.gif). The installed Swift
+  fixture starts from `use_frida`. The native early hook emits first, the ObjC
+  observer verifies it is on the main thread, and the Swift bridge reflects
+  `SmokeReading` before the test deliberately exercises rollback. All three
+  checks run in one bundle.
