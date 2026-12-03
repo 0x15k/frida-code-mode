@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .compiler import CompiledAgent
 from .config import TargetConfig
@@ -42,7 +43,7 @@ from .errors import (
     SessionError,
     TargetNotFoundError,
 )
-from .events import EventKind, HookEvent, parse_message
+from .events import FCM_PROTOCOL_VERSION, EventKind, HookEvent, parse_message
 
 try:  # frida is optional at import time so the module is testable without it
     import frida as _frida
@@ -64,12 +65,15 @@ class AgentReloadError(SessionError):
         self.rolled_back = rolled_back
 
 
-@dataclass
+@dataclass(frozen=True)
 class _LoadedScript:
     label: str
     script: Any
     source: str
     config: dict[str, Any]
+    generation: str
+    sha256: str | None
+    ready: threading.Event
 
 
 @dataclass
@@ -99,7 +103,7 @@ class CodeModeSession:
         self._target = target
         self._reacquire = reacquire
         self._queue: queue.Queue[HookEvent] = queue.Queue(maxsize=max_queue)
-        self._scripts: list[_LoadedScript] = []
+        self._scripts: tuple[_LoadedScript, ...] = ()
         self._pid: int | None = None
         self._resumed = False
         self._closed = False
@@ -115,6 +119,16 @@ class CodeModeSession:
     @property
     def device(self) -> Any:
         return self._device
+
+    def _script_for_label(self, label: str) -> _LoadedScript | None:
+        matches = tuple(item for item in self._scripts if item.label == label)
+        return matches[0] if len(matches) == 1 and not self._closed else None
+
+    def active_revision(self, *, label: str) -> tuple[str | None, str | None]:
+        """Return the generation and compiled hash for a committed script."""
+        with self._lock:
+            loaded = self._script_for_label(label)
+            return (loaded.generation, loaded.sha256) if loaded else (None, None)
 
     def open(self, *, spawn_attempts: int = 3, spawn_backoff: float = 2.0) -> CodeModeSession:
         """Spawn (default) or attach to the target, leaving it paused when
@@ -227,7 +241,11 @@ class CodeModeSession:
         source = Path(source_path).read_text(encoding="utf-8")
         label = label or Path(source_path).stem
         with self._lock:
-            self._install(source, label, self._script_config(select_hooks, agent_config))
+            loaded = self._install(
+                source, label, self._script_config(select_hooks, agent_config),
+                sha256=compiled.sha256 if compiled else None,
+            )
+            self._scripts = (*self._scripts, loaded)
             self.stats.installed_labels.append(label)
         return label
 
@@ -244,9 +262,11 @@ class CodeModeSession:
 
     def _install(
         self, source: str, label: str, config: dict[str, Any], startup: _StartupCheck | None = None,
+        *, sha256: str | None = None,
     ) -> _LoadedScript:
         script = self._session.create_script(source)
-        script.on("message", self._make_on_message(label, startup))
+        ready = threading.Event()
+        script.on("message", self._make_on_message(label, startup, ready=ready))
         try:
             script.load()
         except Exception:
@@ -260,9 +280,7 @@ class CodeModeSession:
         except Exception:
             # A non-runtime agent may not listen for fcm:config; harmless.
             pass
-        loaded = _LoadedScript(label, script, source, config)
-        self._scripts.append(loaded)
-        return loaded
+        return _LoadedScript(label, script, source, config, uuid4().hex, sha256, ready)
 
     def _as_compiled(
         self, agent: CompiledAgent | Path | str
@@ -273,11 +291,16 @@ class CodeModeSession:
 
     def _make_on_message(
         self, label: str, startup: _StartupCheck | None = None,
+        *, ready: threading.Event | None = None,
     ) -> Callable[[dict[str, Any], bytes | None], None]:
         def on_message(message: dict[str, Any], data: bytes | None) -> None:
             event = parse_message(message, data, source=label)
             if event is None:
                 return
+            if ready is not None and event.kind == EventKind.AGENT_READY and event.hook is None:
+                envelope = message["payload"]["_fcm"]
+                if envelope.get("v") == FCM_PROTOCOL_VERSION and envelope.get("hook", False) is None:
+                    ready.set()
             try:
                 self._queue.put_nowait(event)
                 self.stats.events += 1
@@ -325,18 +348,19 @@ class CodeModeSession:
             raise ValueError("startup_timeout must be a finite positive number")
         with self._lock:
             previous = [item for item in self._scripts if item.label == label]
-            removed: list[_LoadedScript] = []
+            removed: tuple[_LoadedScript, ...] = ()
             candidate = None
             startup = _StartupCheck() if startup_timeout is not None else None
             try:
-                _, path = self._as_compiled(agent)
+                compiled, path = self._as_compiled(agent)
                 source = Path(path).read_text(encoding="utf-8")
                 source_label = label or Path(path).stem
                 for script in previous:
                     self._unload_script(script)
-                    removed.append(script)
+                    removed = (*removed, script)
                 candidate = self._install(
                     source, source_label, self._script_config(select_hooks, agent_config), startup,
+                    sha256=compiled.sha256 if compiled else None,
                 )
                 if startup is not None:
                     self.resume()
@@ -347,9 +371,10 @@ class CodeModeSession:
             except Exception as error:
                 try:
                     if candidate is not None:
-                        self._unload_script(candidate)
+                        candidate.script.unload()
                     for script in removed:
-                        self._install(script.source, script.label, script.config)
+                        restored = self._install(script.source, script.label, script.config, sha256=script.sha256)
+                        self._scripts = (*self._scripts, restored)
                 except Exception as rollback_error:
                     raise AgentReloadError(
                         f"{error}. Rollback failed: {rollback_error}", previous_active=False,
@@ -358,6 +383,7 @@ class CodeModeSession:
                 raise AgentReloadError(
                     detail, previous_active=bool(previous), rolled_back=bool(removed),
                 ) from error
+            self._scripts = (*self._scripts, candidate)
             self.stats.installed_labels.append(source_label)
             return source_label
 
@@ -373,7 +399,7 @@ class CodeModeSession:
 
     def _unload_script(self, loaded: _LoadedScript) -> None:
         loaded.script.unload()
-        self._scripts.remove(loaded)
+        self._scripts = tuple(item for item in self._scripts if item is not loaded)
 
     # -- streaming ---------------------------------------------------------
 
@@ -430,7 +456,7 @@ class CodeModeSession:
                     loaded.script.unload()
                 except Exception:
                     pass
-            self._scripts.clear()
+            self._scripts = ()
             try:
                 self._session.detach()
             except Exception:
