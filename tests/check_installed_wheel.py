@@ -20,7 +20,9 @@ async def verify_mcp(executable: Path, cwd: Path) -> None:
     async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as session:
         await session.initialize()
         tools = await session.list_tools()
-        assert {"use_frida", "drain_session", "close_session"} <= {tool.name for tool in tools.tools}
+        assert {"use_frida", "call_export", "drain_session", "close_session", "list_sessions"} <= {
+            tool.name for tool in tools.tools
+        }
 
         resources = await session.list_resources()
         assert SKILL_URI in {str(resource.uri) for resource in resources.resources}
@@ -33,6 +35,16 @@ async def verify_mcp(executable: Path, cwd: Path) -> None:
         payload = json.loads(result.content[0].text)
         assert payload["ok"] is False and payload["stage"] == "validation"
 
+        query = await session.call_tool("call_export", {"session_id": "missing"})
+        assert not query.isError
+        assert json.loads(query.content[0].text) == {
+            "ok": False,
+            "session_id": "missing",
+            "generation": None,
+            "error_code": "unknown_session",
+            "error": "Unknown or closed session.",
+        }
+
 
 def main() -> None:
     scripts = Path(sysconfig.get_path("scripts"))
@@ -42,7 +54,8 @@ def main() -> None:
         subprocess.run(
             [scripts / "frida-code-mode", "init", "hooks"], cwd=cwd, check=True, timeout=30
         )
-        assert (cwd / "hooks" / "src" / "runtime.ts").is_file()
+        runtime = (cwd / "hooks" / "src" / "runtime.ts").read_text(encoding="utf-8")
+        assert "fcmQuery" in runtime
         asyncio.run(asyncio.wait_for(verify_mcp(scripts / "frida-code-mode-mcp", cwd), timeout=30))
     print("Installed wheel CLI and MCP checks passed")
 

@@ -1,6 +1,6 @@
 # frida-code-mode
 
-**Code Mode for Frida 17** — write **TypeScript** instrumentation, compile it with `frida-compile`, run it on Android or iOS, and receive attributed telemetry. The MCP server supports persistent sessions and Android can provision or recover `frida-server`.
+**Code Mode for Frida 17** — write **TypeScript** instrumentation, compile it with `frida-compile`, run it on Android or iOS, and receive attributed telemetry. Persistent MCP sessions support live queries and hot reload. Android can provision or recover `frida-server`.
 
 Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled after `use_figma` and Playwright `run_code`), as a **human pentester CLI & live REPL** (`init` / `exec` / `repl`), or as a **Python SDK** embedded into DAST pipelines.
 
@@ -21,7 +21,7 @@ These GIFs capture live MCP output from Secure Notes on an Android emulator and 
 | **LLM / context surface** | 25–40 atomic tools dumping raw class/export lists into context | One `use_frida(code=...)` tool + inline filtering on-device + `max_events` cap |
 | **Frida 17 runtime bridges** | Raw `Java.perform(...)` throws `ReferenceError: Java is not defined` | Bundles `frida-java-bridge` / `frida-objc-bridge` once via `frida-compile -c` |
 | **Multi-hook Java safety** | Two bridge scripts in one process collide to **0 events** | Single-bundle `runHooks([...])` composition + per-hook `_fcm` attribution |
-| **Live iteration** | Re-spawns target or loses state on every change | Persistent `session_id` hot-reloads in the **same PID** |
+| **Live iteration** | Re-spawns target or loses state on every change | Persistent `session_id` supports live queries and hot-reload in the **same PID** |
 | **Broken hook recovery** | Crashes session or tears down client (`CONNECTION_CLOSED`) | **Rollback** to the previous bundle after a detected startup error |
 | **`frida-server` drops** | Fails mid-session; requires manual `adb` restarts | Verified TCP port + `access="full"` round-trip probe + automatic recovery |
 
@@ -48,7 +48,7 @@ The bundled plugin manifests use the same PyPI command. To try a checkout before
 
 ```bash
 python -m build
-uvx --from '/absolute/path/to/frida_code_mode-0.1.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
+uvx --from './dist/frida_code_mode-0.3.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
 ```
 
 The MCP server uses the Python SDK v1. The `[mcp]` extra installs a compatible version.
@@ -59,6 +59,10 @@ Typical agent loop via `use_frida`:
 3. `drain_session(session_id)` -> collects events after UI interaction, then `close_session(session_id)`.
 
 The `frida-use` guide is also exposed directly inside MCP as `skill://frida-code-mode/frida-use/SKILL.md`.
+
+For live queries, register handlers in a full TypeScript entry and use
+`call_export` to discover and invoke them in a kept-alive session. See the
+[counter example and invocation sequence](docs/INTEGRATING.md#query-a-live-bundle).
 
 ### 2. As a Human Pentester CLI & Live REPL
 
@@ -162,7 +166,7 @@ frida_code_mode/
   runner.py          One-shot orchestration (server -> transport -> session)
   repl.py            Edit -> recompile -> hot-reload + automatic runtime-error rollback
   cli.py             devices / server / init / compile / run / exec / repl
-  mcp.py             Stateful Code Mode MCP server (use_frida / drain_session / close_session)
+  mcp.py             Stateful MCP server (use_frida / call_export / drain_session / close_session)
 skills/frida-use/    Bundled agent skill + MCP resource (skill://frida-code-mode/frida-use/SKILL.md)
 agent/               Reference TypeScript runtime + example hooks
 ```

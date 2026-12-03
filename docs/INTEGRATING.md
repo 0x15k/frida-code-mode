@@ -21,9 +21,50 @@ Or install directly from this repository as a **Plugin** (bundles `plugin.json`,
 
 Exposed primitives:
 - `use_frida(package, description, code=..., keep_alive=True)` — compiles inline TypeScript via `frida-compile -c`, spawns/attaches, streams bounded events, and returns a `session_id` whose live PID accepts instant hot-reloads with automatic rollback on runtime errors.
+- `call_export(session_id, name?, args?, expected_generation?)` discovers and invokes named queries in a live bundle.
 - `drain_session(session_id)` / `close_session(session_id)` / `list_sessions()`
 - `list_devices()` / `ensure_server()`
 - Resource `skill://frida-code-mode/frida-use/SKILL.md`
+
+### Query a live bundle
+
+After scaffolding a project with `frida-code-mode init ./my-hooks --install`,
+save this full module as `my-hooks/src/counter.ts`. Its timer emits one
+diagnostic observation and updates the bundle-local counter.
+
+```typescript
+import { defineHook, runHooks } from "./runtime.js";
+
+let count = 0;
+const counter = defineHook("counter", (telemetry) => {
+  setTimeout(() => {
+    count += 1;
+    telemetry.hit({ count });
+  }, 2000);
+});
+
+runHooks([counter], {
+  queries: {
+    readCounter: () => ({ ok: true, value: { count } }),
+  },
+});
+```
+
+1. Call `use_frida(package="com.example.target", project="./my-hooks", entry="src/counter.ts", keep_alive=True, duration=0.5)` and save the returned `session_id`.
+2. Call `call_export(session_id)`. Omitting `name` discovers the query names and returns the active `generation`.
+3. Call `call_export(session_id, name="readCounter", args=[], expected_generation=generation)`. The reply includes `value` and the generation that produced it. Repeat the call after the timer fires to see the updated count.
+4. Call `drain_session(session_id)` to retrieve the attributed `counter` event. Close the session with `close_session(session_id)` when finished.
+
+A replacement or rollback can change the generation even when the PID and
+bundle hash stay the same. On `stale_generation`, rediscover before invoking
+again. A query times out after two seconds. If it is still running in the
+target, the session returns `busy` on the next call until the query settles
+or the script is torn down. A bundle without a query registry returns
+`unsupported_bundle` and can still emit telemetry.
+
+Python callers use `session.call_export(label="primary")` to discover queries
+and `session.call_export(label="primary", name="readCounter", args=[], expected_generation=result.generation)`
+to invoke one. Both calls return an `ExportResult` with `generation` and `value`.
 
 ---
 

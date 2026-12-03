@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Register named queries with `runHooks(hooks, { queries })`. Queries run in the
+  existing bundle and return bounded JSON results. Hook telemetry remains on
+  the event stream.
+- Discover and invoke queries with MCP `call_export` or Python
+  `CodeModeSession.call_export()`. Each invocation takes an opaque generation
+  identifier, and callers rediscover after a successful reload or rollback.
+- Report the active generation alongside the bundle hash in managed MCP
+  session responses.
+
+### Fixed
+
+- Keep MCP responsive while a query is pending so that `close_session` can end
+  the caller's wait before the deadline.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
