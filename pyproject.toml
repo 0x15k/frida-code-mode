@@ -45,7 +45,10 @@ include = ["frida_code_mode*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --cov=frida_code_mode --cov-report=term-missing --cov-fail-under=95"
+
+[tool.coverage.run]
+source = ["frida_code_mode"]
 
 [tool.ruff]
 line-length = 100
