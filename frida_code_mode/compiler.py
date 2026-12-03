@@ -84,7 +84,7 @@ class HookCompiler:
         runner: CommandRunner = _default_runner,
         resolver: Callable[[Path], list[str]] = _resolve_frida_compile,
     ) -> None:
-        self.project_dir = Path(project_dir)
+        self.project_dir = Path(project_dir).expanduser().resolve()
         self._runner = runner
         self._resolver = resolver
 
@@ -98,11 +98,11 @@ class HookCompiler:
     ) -> CompiledAgent:
         """Compile `entry` (a .ts/.js composition entry) into `output`.
 
-        `typecheck` maps to frida-compile's `-c`; `compress` to `-c`'s minify.
-        Returns a `CompiledAgent` carrying the output's sha256 for later
-        integrity pinning.
+        Relative output paths are relative to the project directory.
+        frida-compile always checks types. The legacy `typecheck=False`
+        argument disables compression, as does `compress=False`.
         """
-        entry_path = self._resolve_entry(entry)
+        entry_path = self.resolve_entry(entry)
         output_path = (
             (self.project_dir / output) if not Path(output).is_absolute() else Path(output)
         )
@@ -115,14 +115,22 @@ class HookCompiler:
         except ValueError:
             rel_entry = entry_path
         cmd = [*base, str(rel_entry), "-o", str(output_path)]
-        if typecheck:
+        if typecheck and compress:
             cmd.append("-c")
 
-        result = self._runner(cmd, self.project_dir)
+        try:
+            result = self._runner(cmd, self.project_dir)
+        except FileNotFoundError as exc:
+            raise ToolchainNotFoundError(f"Could not start frida-compile: {exc}") from exc
         if result.returncode != 0:
+            # frida-compile sends TypeScript diagnostics to stdout and its
+            # generic exception to stderr. Keep both in the tool error.
+            diagnostics = "\n".join(
+                output.strip() for output in (result.stdout, result.stderr) if output and output.strip()
+            )
             raise CompilationError(
                 f"frida-compile failed ({result.returncode}) for {entry_path}:\n"
-                f"{(result.stderr or result.stdout or '').strip()}"
+                f"{diagnostics}"
             )
         if not output_path.exists():
             raise CompilationError(
@@ -130,7 +138,7 @@ class HookCompiler:
             )
         return CompiledAgent.from_path(output_path, entry_path)
 
-    def _resolve_entry(self, entry: str | Path) -> Path:
+    def resolve_entry(self, entry: str | Path, *, must_exist: bool = True) -> Path:
         """Resolve a hook entry to an existing file without duplicating the
         project directory.
 
@@ -139,19 +147,22 @@ class HookCompiler:
         agent project dir (e.g. `examples/x.ts` with `--project agent`). Blindly
         joining `project_dir / entry` turns the first form into
         `<repo>/agent/agent/examples/x.ts`. So: absolute wins; otherwise prefer
-        the project-relative path when it exists, then the cwd-relative path,
-        and only then fail — naming both candidates.
+        the project-relative path when it exists, then the cwd-relative path.
+        With `must_exist=False`, return the project-relative default for a
+        missing file, allowing callers to watch for it to be created.
         """
-        cand = Path(entry)
+        cand = Path(entry).expanduser()
         if cand.is_absolute():
-            if not cand.exists():
+            if must_exist and not cand.exists():
                 raise CompilationError(f"Hook entry not found: {cand}")
             return cand
-        project_rel = self.project_dir / entry
+        project_rel = self.project_dir / cand
         if project_rel.exists():
             return project_rel
         if cand.exists():
             return cand.resolve()
+        if not must_exist:
+            return project_rel
         raise CompilationError(
             f"Hook entry not found. Tried {project_rel} (relative to project) "
             f"and {cand.resolve()} (relative to cwd)."

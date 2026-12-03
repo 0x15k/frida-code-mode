@@ -20,6 +20,7 @@ import dataclasses
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .compiler import HookCompiler
 from .config import (
@@ -30,8 +31,11 @@ from .config import (
     TransportKind,
 )
 from .errors import FridaCodeModeError
-from .events import HookEvent
+from .events import EventKind, HookEvent
 from .workspace import ensure_managed_workspace, prepare_inline_source, scaffold_workspace
+
+if TYPE_CHECKING:
+    from .runner import RunResult
 
 
 def _event_to_dict(event: HookEvent) -> dict:
@@ -58,6 +62,10 @@ def _default_project_dir() -> Path:
     if (repo_agent / "package.json").exists():
         return repo_agent
     return ensure_managed_workspace(repo_agent_dir=None)
+
+
+def _project_dir(project: str | None) -> Path:
+    return Path(project).expanduser().resolve() if project else _default_project_dir()
 
 
 def _transport_from_args(args: argparse.Namespace) -> TransportConfig:
@@ -103,7 +111,7 @@ def _cmd_server(args: argparse.Namespace) -> int:
 
 
 def _cmd_compile(args: argparse.Namespace) -> int:
-    project = Path(args.project) if args.project else _default_project_dir()
+    project = _project_dir(args.project)
     compiled = HookCompiler(project).compile(
         args.entry, args.output, typecheck=not args.no_typecheck
     )
@@ -148,7 +156,10 @@ def _resolve_agent(args: argparse.Namespace, project: Path) -> Path:
             args.entry, out, typecheck=not args.no_typecheck
         )
         return compiled.path
-    return entry
+    if entry.is_absolute() or entry.exists():
+        return entry
+    project_entry = project / entry
+    return project_entry if project_entry.exists() else entry
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -170,51 +181,42 @@ def _cmd_exec(args: argparse.Namespace) -> int:
     from .runner import CodeModeRunner
 
     code = Path(args.code_file).read_text(encoding="utf-8") if args.code_file else args.code
-    project = (
-        Path(args.project)
-        if args.project
-        else ensure_managed_workspace()
-    )
+    project = _project_dir(args.project) if args.project else ensure_managed_workspace()
     entry = prepare_inline_source(code, project, hook_id=args.hook_id)
     out = Path(args.output) if args.output else project / "build" / f"{entry.stem}.js"
     compiled = HookCompiler(project).compile(entry, out, typecheck=not args.no_typecheck)
     config = _build_run_config(args)
     runner = CodeModeRunner(agent_project_dir=project)
-    result = runner.run(config, compiled)
+    return _report_run(runner.run(config, compiled))
+
+
+def _report_run(result: RunResult) -> int:
     for event in result.events:
         _print_event(event)
+    errors = sum(
+        event.kind in (EventKind.HOOK_ERROR, EventKind.FRIDA_ERROR) for event in result.events
+    )
     summary = {
         "summary": True,
         "package": result.package,
         "agent_sha256": result.agent_sha256,
         "events": len(result.events),
         "hits": len(result.hits()),
+        "errors": errors,
         "stats": dataclasses.asdict(result.stats) if result.stats else None,
     }
     sys.stderr.write(json.dumps(summary) + "\n")
-    return 0
+    return 1 if errors else 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
     from .runner import CodeModeRunner
 
-    project = Path(args.project) if args.project else _default_project_dir()
+    project = _project_dir(args.project)
     agent_path = _resolve_agent(args, project)
     config = _build_run_config(args)
     runner = CodeModeRunner(agent_project_dir=project)
-    result = runner.run(config, agent_path)
-    for event in result.events:
-        _print_event(event)
-    summary = {
-        "summary": True,
-        "package": result.package,
-        "agent_sha256": result.agent_sha256,
-        "events": len(result.events),
-        "hits": len(result.hits()),
-        "stats": dataclasses.asdict(result.stats) if result.stats else None,
-    }
-    sys.stderr.write(json.dumps(summary) + "\n")
-    return 0
+    return _report_run(runner.run(config, agent_path))
 
 
 def _cmd_repl(args: argparse.Namespace) -> int:
@@ -222,7 +224,9 @@ def _cmd_repl(args: argparse.Namespace) -> int:
     from .session import CodeModeSession
     from .transport import build_transport
 
-    project = Path(args.project) if args.project else _default_project_dir()
+    project = _project_dir(args.project)
+    compiler = HookCompiler(project)
+    entry = compiler.resolve_entry(args.entry, must_exist=False)
     config = _build_run_config(args)
     transport = build_transport(config.transport)
     transport.start()
@@ -233,23 +237,23 @@ def _cmd_repl(args: argparse.Namespace) -> int:
         try:
             out = Path(args.output) if args.output else project / "build" / "repl-agent.js"
             repl = WatchRepl(
-                HookCompiler(project),
+                compiler,
                 session,
-                entry=args.entry,
+                entry=str(entry),
                 output=str(out),
-                watch_paths=[project / "src", Path(args.entry).parent],
+                watch_paths=[project / "src", entry.parent],
                 on_event=_print_event,
                 on_reload=lambda label, err: sys.stderr.write(
                     json.dumps({"reload": label, "error": err}) + "\n"
                 ),
-                select_hooks=tuple(args.hook or ()),
+                select_hooks=config.hooks,
+                agent_config=config.agent_config or None,
             )
-            repl.run(max_seconds=args.max_seconds)
+            return 0 if repl.run(max_seconds=args.max_seconds) else 1
         finally:
             session.close()
     finally:
         transport.stop()
-    return 0
 
 
 def _add_run_options(p: argparse.ArgumentParser) -> None:
