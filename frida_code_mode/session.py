@@ -29,15 +29,20 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Thread
 from typing import Any
 from uuid import uuid4
 
+from ._query import JSONValue, encode_request, invoke_dispatcher, probe_dispatcher
 from .compiler import CompiledAgent
 from .config import TargetConfig
 from .errors import (
     AgentArtifactChangedError,
+    ExportCallError,
     FridaServerUnavailable,
     JailedDeviceError,
     SessionError,
@@ -49,6 +54,9 @@ try:  # frida is optional at import time so the module is testable without it
     import frida as _frida
 except Exception:  # pragma: no cover - environment-specific
     _frida = None
+
+
+_QUERY_TIMEOUT_SECONDS = 2.0
 
 
 def _is_frida_exc(exc: BaseException, name: str) -> bool:
@@ -74,6 +82,18 @@ class _LoadedScript:
     generation: str
     sha256: str | None
     ready: threading.Event
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    generation: str
+    value: JSONValue
+
+
+@dataclass(frozen=True)
+class _PendingExport:
+    loaded: _LoadedScript
+    response: Future[ExportResult] = field(default_factory=Future)
 
 
 @dataclass
@@ -108,6 +128,9 @@ class CodeModeSession:
         self._resumed = False
         self._closed = False
         self._lock = threading.RLock()
+        self._reloading = False
+        self._pending_export: _PendingExport | None = None
+        self._dispatcher_support: dict[str, bool] = {}
         self.stats = SessionStats()
 
     # -- lifecycle ---------------------------------------------------------
@@ -325,6 +348,122 @@ class CodeModeSession:
             if label is None or loaded.label == label:
                 loaded.script.post(message)
 
+    def call_export(
+        self,
+        *,
+        label: str,
+        name: str | None = None,
+        args: list[object] | None = None,
+        expected_generation: str | None = None,
+    ) -> ExportResult:
+        """Discover a committed script's queries or invoke one for a pinned generation."""
+        if not self._lock.acquire(blocking=False):
+            raise ExportCallError("busy")
+        try:
+            if self._closed:
+                raise ExportCallError("session_closed")
+            if self._reloading:
+                raise ExportCallError("busy")
+            loaded = self._script_for_label(label)
+            if loaded is None:
+                raise ExportCallError("no_active_script")
+            generation = loaded.generation
+            if self._pending_export is not None:
+                raise ExportCallError("busy", generation=generation)
+            if (name is None) != (expected_generation is None):
+                raise ExportCallError("invalid_args", generation=generation)
+            if expected_generation is not None and expected_generation != generation:
+                raise ExportCallError("stale_generation", generation=generation)
+            if self._target.spawn and not self._resumed:
+                raise ExportCallError("agent_not_ready", generation=generation)
+            try:
+                arguments = encode_request(name, args)
+            except ExportCallError as exc:
+                raise ExportCallError(exc.code, generation=generation) from exc
+            pending = _PendingExport(loaded)
+            self._pending_export = pending
+        finally:
+            self._lock.release()
+
+        deadline = time.monotonic() + _QUERY_TIMEOUT_SECONDS
+        try:
+            Thread(
+                target=self._run_export, args=(pending, name, arguments, deadline), daemon=True,
+            ).start()
+        except RuntimeError as exc:
+            error = ExportCallError("handler_error", generation=generation)
+            self._finish_export(pending, error)
+            raise error from exc
+
+        try:
+            result = pending.response.result(timeout=max(0, deadline - time.monotonic()))
+        except FutureTimeoutError as exc:
+            # The worker still owns the slot until Frida answers or the script is torn down.
+            raise ExportCallError("timeout", generation=generation) from exc
+
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise ExportCallError("timeout", generation=generation)
+        try:
+            if self._script_for_label(label) is not loaded or loaded.script.is_destroyed:
+                raise ExportCallError("target_lost", generation=generation)
+            return result
+        finally:
+            self._lock.release()
+
+    def _run_export(
+        self, pending: _PendingExport, name: str | None, arguments: str, deadline: float,
+    ) -> None:
+        loaded = pending.loaded
+        generation = loaded.generation
+        try:
+            with self._lock:
+                if self._pending_export is not pending or pending.response.done():
+                    raise ExportCallError("target_lost")
+                supported = self._dispatcher_support.get(generation)
+            if loaded.script.is_destroyed:
+                raise ExportCallError("target_lost")
+            if supported is None:
+                supported = probe_dispatcher(loaded.script)
+
+            with self._lock:
+                if self._pending_export is not pending or pending.response.done():
+                    raise ExportCallError("target_lost")
+                if generation not in self._dispatcher_support:
+                    self._dispatcher_support = {**self._dispatcher_support, generation: supported}
+                if time.monotonic() >= deadline:
+                    raise ExportCallError("timeout")
+                if not supported:
+                    raise ExportCallError("unsupported_bundle")
+                if not loaded.ready.is_set():
+                    raise ExportCallError("agent_not_ready")
+
+            value = invoke_dispatcher(loaded.script, name, arguments)
+            outcome: ExportResult | ExportCallError = ExportResult(generation, value)
+        except ExportCallError as exc:
+            outcome = ExportCallError(exc.code, generation=generation)
+        self._finish_export(pending, outcome)
+
+    def _finish_export(self, pending: _PendingExport, outcome: ExportResult | ExportCallError) -> None:
+        with self._lock:
+            if self._pending_export is not pending:
+                return
+            self._pending_export = None
+            if pending.response.done():
+                return
+            if isinstance(outcome, ExportCallError):
+                pending.response.set_exception(outcome)
+            else:
+                pending.response.set_result(outcome)
+
+    def _invalidate_export(self, loaded: _LoadedScript) -> None:
+        pending = self._pending_export
+        if pending is not None and pending.loaded is loaded:
+            self._finish_export(pending, ExportCallError("target_lost", generation=loaded.generation))
+        self._dispatcher_support = {
+            generation: supported for generation, supported in self._dispatcher_support.items()
+            if generation != loaded.generation
+        }
+
     def reload(
         self,
         agent: CompiledAgent | Path | str,
@@ -334,6 +473,7 @@ class CodeModeSession:
         agent_config: dict[str, Any] | None = None,
         startup_timeout: float | None = None,
         verify_startup: Callable[[], None] | None = None,
+        discard_pending_events: bool = False,
     ) -> str:
         """Replace a script without respawning the target.
 
@@ -347,45 +487,66 @@ class CodeModeSession:
         ):
             raise ValueError("startup_timeout must be a finite positive number")
         with self._lock:
-            previous = [item for item in self._scripts if item.label == label]
-            removed: tuple[_LoadedScript, ...] = ()
-            candidate = None
-            startup = _StartupCheck() if startup_timeout is not None else None
+            if self._closed:
+                raise ExportCallError("session_closed")
+            if self._reloading or self._pending_export is not None:
+                raise ExportCallError("busy")
+            self._reloading = True
             try:
-                compiled, path = self._as_compiled(agent)
-                source = Path(path).read_text(encoding="utf-8")
-                source_label = label or Path(path).stem
-                for script in previous:
-                    self._unload_script(script)
-                    removed = (*removed, script)
-                candidate = self._install(
-                    source, source_label, self._script_config(select_hooks, agent_config), startup,
-                    sha256=compiled.sha256 if compiled else None,
-                )
-                if startup is not None:
-                    self.resume()
-                    if startup.failed.wait(timeout=startup_timeout):
-                        raise SessionError(f"Agent initialization failed: {startup.error}")
-                if verify_startup is not None:
-                    verify_startup()
-            except Exception as error:
-                try:
-                    if candidate is not None:
-                        candidate.script.unload()
-                    for script in removed:
-                        restored = self._install(script.source, script.label, script.config, sha256=script.sha256)
-                        self._scripts = (*self._scripts, restored)
-                except Exception as rollback_error:
-                    raise AgentReloadError(
-                        f"{error}. Rollback failed: {rollback_error}", previous_active=False,
-                    ) from rollback_error
-                detail = f"{error} (rolled back)" if removed else str(error)
+                if discard_pending_events:
+                    self.drain()
+                return self._reload_script(agent, label, select_hooks, agent_config, startup_timeout, verify_startup)
+            finally:
+                self._reloading = False
+
+    def _reload_script(
+        self,
+        agent: CompiledAgent | Path | str,
+        label: str | None,
+        select_hooks: tuple[str, ...],
+        agent_config: dict[str, Any] | None,
+        startup_timeout: float | None,
+        verify_startup: Callable[[], None] | None,
+    ) -> str:
+        previous = [item for item in self._scripts if item.label == label]
+        removed: tuple[_LoadedScript, ...] = ()
+        candidate = None
+        startup = _StartupCheck() if startup_timeout is not None else None
+        try:
+            compiled, path = self._as_compiled(agent)
+            source = Path(path).read_text(encoding="utf-8")
+            source_label = label or Path(path).stem
+            for script in previous:
+                self._unload_script(script)
+                removed = (*removed, script)
+            candidate = self._install(
+                source, source_label, self._script_config(select_hooks, agent_config), startup,
+                sha256=compiled.sha256 if compiled else None,
+            )
+            if startup is not None:
+                self.resume()
+                if startup.failed.wait(timeout=startup_timeout):
+                    raise SessionError(f"Agent initialization failed: {startup.error}")
+            if verify_startup is not None:
+                verify_startup()
+        except Exception as error:
+            try:
+                if candidate is not None:
+                    candidate.script.unload()
+                for script in removed:
+                    restored = self._install(script.source, script.label, script.config, sha256=script.sha256)
+                    self._scripts = (*self._scripts, restored)
+            except Exception as rollback_error:
                 raise AgentReloadError(
-                    detail, previous_active=bool(previous), rolled_back=bool(removed),
-                ) from error
-            self._scripts = (*self._scripts, candidate)
-            self.stats.installed_labels.append(source_label)
-            return source_label
+                    f"{error}. Rollback failed: {rollback_error}", previous_active=False,
+                ) from rollback_error
+            detail = f"{error} (rolled back)" if removed else str(error)
+            raise AgentReloadError(
+                detail, previous_active=bool(previous), rolled_back=bool(removed),
+            ) from error
+        self._scripts = (*self._scripts, candidate)
+        self.stats.installed_labels.append(source_label)
+        return source_label
 
     def unload(self, label: str) -> None:
         """Unload a loaded script by label if present."""
@@ -398,7 +559,12 @@ class CodeModeSession:
                         pass
 
     def _unload_script(self, loaded: _LoadedScript) -> None:
+        pending = self._pending_export
+        if pending is not None and pending.loaded is loaded and not pending.response.done():
+            # Wake the caller before unloading, but keep the slot if unload fails.
+            pending.response.set_exception(ExportCallError("target_lost", generation=loaded.generation))
         loaded.script.unload()
+        self._invalidate_export(loaded)
         self._scripts = tuple(item for item in self._scripts if item is not loaded)
 
     # -- streaming ---------------------------------------------------------
@@ -451,6 +617,8 @@ class CodeModeSession:
             if self._closed:
                 return
             self._closed = True
+            for loaded in self._scripts:
+                self._invalidate_export(loaded)
             for loaded in self._scripts:
                 try:
                     loaded.script.unload()

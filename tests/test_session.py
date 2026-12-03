@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 from uuid import UUID
 
 import pytest
@@ -7,9 +10,9 @@ import pytest
 import frida_code_mode.session as session_module
 from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import Platform, TargetConfig
-from frida_code_mode.errors import SessionError, TargetNotFoundError
+from frida_code_mode.errors import ExportCallError, SessionError, TargetNotFoundError
 from frida_code_mode.events import EventKind
-from frida_code_mode.session import AgentReloadError, CodeModeSession
+from frida_code_mode.session import AgentReloadError, CodeModeSession, ExportResult
 
 from .fakes import FakeDevice, FakeProcess, FakeScript
 
@@ -167,3 +170,196 @@ def test_readiness_latches_even_if_the_event_queue_is_full(tmp_path):
     assert [event.kind for event in session.drain()] == [EventKind.RAW]
     assert session.stats.dropped == 1
     assert session._scripts[0].ready.is_set()
+
+
+def _counter_script(count, *, ready=True):
+    def dispatch(name, _args):
+        if name is None:
+            return {"ok": True, "json": '["readCounter"]'}
+        return {"ok": True, "json": json.dumps({"count": count})}
+
+    return FakeScript("counter", emissions=[_READY] if ready else [], query_dispatcher=dispatch)
+
+
+def _open_counter(tmp_path, *scripts):
+    session = CodeModeSession(FakeDevice(scripts=list(scripts)), _spawn_target()).open()
+    agent = _agent_file(tmp_path)
+    session.load(agent, label=_COUNTER_LABEL)
+    session.resume()
+    return session, agent
+
+
+def _call_counter(session, generation):
+    return session.call_export(label=_COUNTER_LABEL, name="readCounter", expected_generation=generation)
+
+
+def test_calls_pin_generation_and_reject_stale_after_reload_and_rollback(tmp_path):
+    first, replacement, candidate, restored = (_counter_script(count) for count in (1, 2, 3, 0))
+    session, agent = _open_counter(tmp_path, first, replacement, candidate, restored)
+    g1, _ = session.active_revision(label=_COUNTER_LABEL)
+    assert session.call_export(label=_COUNTER_LABEL) == ExportResult(g1, ["readCounter"])
+    assert _call_counter(session, g1) == ExportResult(g1, {"count": 1})
+    with pytest.raises(ExportCallError) as missing_generation:
+        _call_counter(session, None)
+    assert missing_generation.value.code == "invalid_args"
+
+    session.reload(agent, label=_COUNTER_LABEL)
+    g2, _ = session.active_revision(label=_COUNTER_LABEL)
+    with pytest.raises(ExportCallError) as stale_after_reload:
+        _call_counter(session, g1)
+    assert replacement.query_calls == ()
+    with pytest.raises(AgentReloadError):
+        session.reload(agent, label=_COUNTER_LABEL, verify_startup=_reject_startup)
+    g3, _ = session.active_revision(label=_COUNTER_LABEL)
+    with pytest.raises(ExportCallError) as stale_after_rollback:
+        _call_counter(session, g2)
+    assert stale_after_reload.value.code == stale_after_rollback.value.code == "stale_generation"
+    assert g1 != g2 and g2 != g3
+    assert candidate.query_calls == ()
+    assert _call_counter(session, g3) == ExportResult(g3, {"count": 0})
+
+
+def test_probe_distinguishes_legacy_from_waiting_and_caches_per_instance(tmp_path):
+    legacy = FakeScript("legacy")
+    waiting = _counter_script(0, ready=False)
+    session = CodeModeSession(FakeDevice(scripts=[legacy, waiting]), _spawn_target()).open()
+    agent = _agent_file(tmp_path)
+    session.load(agent, label=_COUNTER_LABEL)
+    with pytest.raises(ExportCallError) as pre_resume:
+        session.call_export(label=_COUNTER_LABEL)
+    assert pre_resume.value.code == "agent_not_ready"
+    assert legacy.export_list_calls == ()
+    session.resume()
+    for _ in range(2):
+        with pytest.raises(ExportCallError) as legacy_failure:
+            session.call_export(label=_COUNTER_LABEL)
+        assert legacy_failure.value.code == "unsupported_bundle"
+    assert legacy.export_list_calls == (None,)
+    session.reload(agent, label=_COUNTER_LABEL)
+    for _ in range(2):
+        with pytest.raises(ExportCallError) as waiting_failure:
+            session.call_export(label=_COUNTER_LABEL)
+        assert waiting_failure.value.code == "agent_not_ready"
+    assert waiting.export_list_calls == (None,)
+    assert waiting.query_calls == ()
+
+
+def test_call_arriving_during_reload_is_busy(tmp_path):
+    pending = _counter_script(0)
+    session, agent = _open_counter(tmp_path, _counter_script(1), pending)
+    entered, release = Event(), Event()
+
+    def verify():
+        entered.set()
+        assert release.wait(1)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        reload = executor.submit(session.reload, agent, label=_COUNTER_LABEL, verify_startup=verify)
+        try:
+            assert entered.wait(1)
+            call = executor.submit(session.call_export, label=_COUNTER_LABEL)
+            with pytest.raises(ExportCallError) as rejected:
+                call.result(timeout=1)
+            assert rejected.value.code == "busy"
+            assert pending.query_calls == ()
+        finally:
+            release.set()
+        assert reload.result(timeout=1) == _COUNTER_LABEL
+
+
+def _track_worker(monkeypatch):
+    workers = ()
+
+    def track(*args, **kwargs):
+        nonlocal workers
+        worker = Thread(*args, **kwargs)
+        workers = (*workers, worker)
+        return worker
+
+    monkeypatch.setattr(session_module, "Thread", track)
+    return lambda: workers[-1]
+
+
+def test_timed_out_call_keeps_slot_until_worker_settles(tmp_path, monkeypatch):
+    worker = _track_worker(monkeypatch)
+    monkeypatch.setattr(session_module, "_QUERY_TIMEOUT_SECONDS", 0.05)
+    entered, release = Event(), Event()
+
+    def dispatch(_name, _args):
+        if not release.is_set():
+            entered.set()
+            assert release.wait(1)
+            return {"ok": True, "json": '{"count":1}'}
+        return {"ok": True, "json": '{"count":2}'}
+
+    script = FakeScript("counter", emissions=[_READY], query_dispatcher=dispatch)
+    session, agent = _open_counter(tmp_path, script)
+    session.drain()
+    g1, _ = session.active_revision(label=_COUNTER_LABEL)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            request = executor.submit(_call_counter, session, g1)
+            assert entered.wait(1)
+            script._handler(_emissions()[1], None)
+            with pytest.raises(ExportCallError) as timeout:
+                request.result(timeout=1)
+            assert timeout.value.code == "timeout"
+        with pytest.raises(ExportCallError) as another_call:
+            _call_counter(session, g1)
+        with pytest.raises(ExportCallError) as reload_attempt:
+            session.reload(agent, label=_COUNTER_LABEL, discard_pending_events=True)
+        assert another_call.value.code == reload_attempt.value.code == "busy"
+        assert script.query_calls == (("readCounter", "[]"),)
+        assert [event.kind for event in session.drain()] == [EventKind.HOOK_HIT]
+    finally:
+        release.set()
+        worker().join(timeout=1)
+    assert not worker().is_alive()
+    assert _call_counter(session, g1) == ExportResult(g1, {"count": 2})
+
+
+@pytest.mark.parametrize("teardown", ["close", "unload", "failed_unload"])
+def test_teardown_discards_late_reply(tmp_path, monkeypatch, teardown):
+    worker = _track_worker(monkeypatch)
+    entered, release = Event(), Event()
+
+    def dispatch(_name, _args):
+        entered.set()
+        assert release.wait(1)
+        return {"ok": True, "json": '{"count":1}'}
+
+    old_script = FakeScript("counter", emissions=[_READY], query_dispatcher=dispatch)
+    session, agent = _open_counter(tmp_path, old_script, _counter_script(2))
+    g1, _ = session.active_revision(label=_COUNTER_LABEL)
+    if teardown == "failed_unload":
+        monkeypatch.setattr(old_script, "unload", _reject_startup)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        request = executor.submit(_call_counter, session, g1)
+        try:
+            assert entered.wait(1)
+            old_worker = worker()
+            if teardown == "close":
+                session.close()
+            else:
+                session.unload(_COUNTER_LABEL)
+            with pytest.raises(ExportCallError) as abandoned:
+                request.result(timeout=1)
+            assert abandoned.value.code == "target_lost"
+            if teardown == "unload":
+                session.load(agent, label=_COUNTER_LABEL)
+                g2, _ = session.active_revision(label=_COUNTER_LABEL)
+            if teardown == "failed_unload":
+                with pytest.raises(ExportCallError) as blocked:
+                    _call_counter(session, g1)
+                assert blocked.value.code == "busy"
+        finally:
+            release.set()
+        old_worker.join(timeout=1)
+    assert not old_worker.is_alive()
+    if teardown == "unload":
+        assert _call_counter(session, g2) == ExportResult(g2, {"count": 2})
+    elif teardown == "close":
+        with pytest.raises(ExportCallError) as closed_call:
+            _call_counter(session, g1)
+        assert closed_call.value.code == "session_closed"
+    assert old_script.query_calls == (("readCounter", "[]"),)
