@@ -27,16 +27,20 @@ def test_missing_entry_raises(tmp_path):
         comp.compile("does-not-exist.ts", "out.js")
 
 
-def test_compile_failure_surfaces_stderr(tmp_path):
+def test_compile_failure_surfaces_typescript_diagnostic_and_stderr(tmp_path):
     (tmp_path / "a.ts").write_text("boom")
 
     def runner(cmd, cwd):
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="TS9999: nope")
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="a.ts (1,1): Type 'string' is not assignable to type 'number'",
+            stderr="Error: compilation failed",
+        )
 
     comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"], runner=runner)
     with pytest.raises(CompilationError) as ei:
         comp.compile("a.ts", "out.js")
-    assert "TS9999: nope" in str(ei.value)
+    assert "Type 'string' is not assignable to type 'number'" in str(ei.value)
+    assert "Error: compilation failed" in str(ei.value)
 
 
 def test_compile_success_hashes_output(tmp_path):
@@ -92,6 +96,32 @@ def test_entry_relative_to_project_still_resolves(tmp_path):
     )
     agent = comp.compile("examples/x.ts", "build/out.js")
     assert agent.source_entry == tmp_path / "examples" / "x.ts"
+
+
+@pytest.mark.parametrize("entry", ["examples/x.ts", "hooks/examples/x.ts"])
+def test_compile_from_relative_project_uses_absolute_executable_and_output(tmp_path, monkeypatch, entry):
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "hooks"
+    executable = project / "node_modules" / ".bin" / "frida-compile"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    source = project / "examples" / "x.ts"
+    source.parent.mkdir()
+    source.write_text("export const x = 1;")
+    captured: dict = {}
+
+    compiler = HookCompiler(Path("hooks"), runner=_writing_runner(captured))
+    agent = compiler.compile(entry, "build/out.js")
+
+    assert captured["cwd"] == project
+    assert captured["cmd"] == [str(executable), "examples/x.ts", "-o", str(agent.path), "-c"]
+    assert agent.path == project / "build" / "out.js"
+    assert agent.source_entry == source
+
+
+def test_resolve_entry_can_return_missing_project_path(tmp_path):
+    compiler = HookCompiler(tmp_path)
+    assert compiler.resolve_entry("future.ts", must_exist=False) == tmp_path / "future.ts"
 
 
 def test_entry_not_found_names_both_candidates(tmp_path):

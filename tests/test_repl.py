@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Timer
 
 from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import Platform, TargetConfig
@@ -51,10 +52,11 @@ def test_repl_builds_reloads_resumes_and_streams(tmp_path):
         entry=str(tmp_path / "entry.ts"),
         output=str(out),
         watch_paths=[tmp_path],
+        startup_timeout=0.05,
         on_event=seen.append,
         on_reload=lambda label, err: reloads.append((label, err)),
     )
-    repl.run(poll_interval=0.01, max_seconds=0.1)
+    assert repl.run(poll_interval=0.01, max_seconds=0.1) is True
 
     assert compiler.calls >= 1
     assert device.resumed == [4242]  # resumed exactly once
@@ -76,9 +78,10 @@ def test_repl_reports_compile_error_without_crashing(tmp_path):
         entry=str(tmp_path / "entry.ts"),
         output=str(out),
         watch_paths=[tmp_path],
+        startup_timeout=0.05,
         on_reload=lambda label, err: reloads.append((label, err)),
     )
-    repl.run(poll_interval=0.01, max_seconds=0.05)
+    assert repl.run(poll_interval=0.01, max_seconds=0.05) is False
     assert reloads and "synthetic compile error" in reloads[0][1]
     session.close()
 
@@ -115,6 +118,7 @@ def test_repl_rolls_back_when_reloaded_script_emits_frida_error(tmp_path):
         entry=str(tmp_path / "entry.ts"),
         output=str(out),
         watch_paths=[tmp_path],
+        startup_timeout=0.05,
         on_event=seen.append,
         on_reload=lambda label, err: reloads.append((label, err)),
     )
@@ -150,6 +154,7 @@ def test_repl_reports_initial_runtime_error_without_prior_revision(tmp_path):
         entry=str(tmp_path / "entry.ts"),
         output=str(out),
         watch_paths=[tmp_path],
+        startup_timeout=0.05,
         on_reload=lambda label, err: reloads.append((label, err)),
     )
     repl._rebuild_and_reload()
@@ -157,4 +162,50 @@ def test_repl_reports_initial_runtime_error_without_prior_revision(tmp_path):
     assert reloads[-1][1] is not None
     assert "TypeError: init failed" in reloads[-1][1]
     assert bad.unloaded is True
+    session.close()
+
+
+def test_repl_rolls_back_async_hook_error_in_startup_window(tmp_path):
+    class AsyncError(FakeScript):
+        def load(self):
+            super().load()
+
+            def emit_error():
+                assert self._handler is not None
+                self._handler({
+                    "type": "send",
+                    "payload": {
+                        "_fcm": {"kind": "hook_error", "hook": "test", "seq": 0, "ts": 1},
+                        "message": "delayed failure",
+                    },
+                }, None)
+
+            self.timer = Timer(0.02, emit_error)
+            self.timer.start()
+
+    bad = AsyncError("// bad")
+    restored = FakeScript("// restored")
+    device = FakeDevice(scripts=[FakeScript("// good"), bad, restored])
+    session = CodeModeSession(device, _target())
+    session.open()
+    out = tmp_path / "repl-agent.js"
+    errors = []
+    repl = WatchRepl(
+        _FakeCompiler(out), session,
+        entry=str(tmp_path / "entry.ts"),
+        output=str(out),
+        watch_paths=[tmp_path],
+        on_reload=lambda label, error: errors.append(error),
+        agent_config={"marker": "original"},
+        startup_timeout=0.2,
+    )
+
+    repl._rebuild_and_reload()
+    repl._rebuild_and_reload()
+    bad.timer.join(timeout=1)
+    assert errors == [None, "Agent initialization failed: delayed failure (rolled back)"]
+    assert restored.source == "// build 1"
+    assert restored.posts[-1]["payload"]["config"] == {"marker": "original"}
+    assert out.read_text() == "// build 2"
+    assert device.resumed == [4242]
     session.close()

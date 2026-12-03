@@ -4,8 +4,13 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 import frida_code_mode.android as android_pkg
+import frida_code_mode.repl as repl_pkg
 import frida_code_mode.runner as runner_pkg
+import frida_code_mode.session as session_pkg
+import frida_code_mode.transport as transport_pkg
 from frida_code_mode import cli
 from frida_code_mode.android.adb import AdbDevice
 from frida_code_mode.compiler import CompiledAgent
@@ -27,8 +32,6 @@ def test_parser_builds_run_config_from_args():
 
 
 def test_parser_requires_package():
-    import pytest
-
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["run", "hook.ts"])
 
@@ -142,8 +145,9 @@ def test_main_run_streams_events_and_reports_summary(monkeypatch, capsys, tmp_pa
 
 
 def test_main_init_and_exec(monkeypatch, capsys, tmp_path):
-    ws = tmp_path / "my-hooks"
-    assert cli.main(["init", str(ws)]) == 0
+    monkeypatch.chdir(tmp_path)
+    ws = tmp_path.resolve() / "my-hooks"
+    assert cli.main(["init", "my-hooks"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["workspace"] == str(ws.resolve())
     assert out["installed_deps"] is False
@@ -174,7 +178,7 @@ def test_main_init_and_exec(monkeypatch, capsys, tmp_path):
                 "--package",
                 "com.example.target",
                 "--project",
-                str(ws),
+                "my-hooks",
                 "--no-server",
             ]
         )
@@ -183,3 +187,69 @@ def test_main_init_and_exec(monkeypatch, capsys, tmp_path):
     captured = capsys.readouterr()
     assert json.loads(captured.out)["data"] == {"ok": True}
     assert json.loads(captured.err)["hits"] == 1
+    compiler.assert_called_once_with(ws)
+    entry, output = compiler.return_value.compile.call_args.args
+    assert entry.parent == ws / "inline"
+    assert output == ws / "build" / f"{entry.stem}.js"
+
+
+@pytest.mark.parametrize("command", ["run", "exec"])
+@pytest.mark.parametrize("kind", [EventKind.FRIDA_ERROR, EventKind.HOOK_ERROR])
+def test_cli_returns_failure_and_preserves_output_on_agent_error(
+    monkeypatch, capsys, tmp_path, command, kind
+):
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path.resolve() / "hooks"
+    project.mkdir()
+    agent = project / "agent.js"
+    agent.write_text("// placeholder\n", encoding="utf-8")
+    compiler = Mock()
+    compiler.return_value.compile.return_value = CompiledAgent.from_path(agent, agent)
+    monkeypatch.setattr(cli, "HookCompiler", compiler)
+    runner = Mock()
+    runner.return_value.run.return_value = RunResult(
+        package="com.example.target",
+        agent_sha256=None,
+        events=[HookEvent(kind=kind, hook=None, data={"description": "synthetic failure"})],
+    )
+    monkeypatch.setattr(runner_pkg, "CodeModeRunner", runner)
+    inputs = ["agent.js"] if command == "run" else ["-c", "throw new Error('synthetic failure');"]
+
+    assert cli.main([command, *inputs, "--project", "hooks", "--package", "com.example.target"]) == 1
+
+    if command == "run":
+        assert runner.return_value.run.call_args.args[1] == agent
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["kind"] == kind.value
+    summary = json.loads(captured.err)
+    assert summary["summary"] is True
+    assert summary["events"] == summary["errors"] == 1
+    assert summary["hits"] == 0
+
+
+def test_repl_watches_project_relative_entry_and_reports_startup_failure(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path.resolve() / "hooks"
+    entry = project / "examples" / "probe.ts"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    transport = Mock()
+    session = Mock()
+    repl = Mock()
+    repl.return_value.run.return_value = False
+    monkeypatch.setattr(transport_pkg, "build_transport", Mock(return_value=transport))
+    monkeypatch.setattr(session_pkg, "CodeModeSession", Mock(return_value=session))
+    monkeypatch.setattr(repl_pkg, "WatchRepl", repl)
+
+    assert cli.main([
+        "repl", "examples/probe.ts", "--project", "hooks", "--package", "com.example.target",
+        "--agent-config", '{"enabled": true}', "--max-seconds", "1",
+    ]) == 1
+
+    args = repl.call_args.kwargs
+    assert args["entry"] == str(entry)
+    assert args["watch_paths"] == [project / "src", entry.parent]
+    assert args["agent_config"] == {"enabled": True}
+    repl.return_value.run.assert_called_once_with(max_seconds=1)
+    session.close.assert_called_once()
+    transport.stop.assert_called_once()

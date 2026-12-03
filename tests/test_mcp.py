@@ -294,6 +294,7 @@ def test_use_frida_keep_alive_hot_reload_rollback_drain_and_close(tmp_path):
         session_id=sid,
         description="hot reload",
         code="t.hit({ n: 2 });",
+        agent_config={"revision": 2},
         duration=0.05,
     )
     assert r2["ok"] is True and r2["reloaded"] is True and r2["pid"] == 7777
@@ -304,6 +305,7 @@ def test_use_frida_keep_alive_hot_reload_rollback_drain_and_close(tmp_path):
         session_id=sid,
         description="broken edit",
         code='throw new Error("boom");',
+        agent_config={"revision": 3},
         duration=0.05,
     )
     assert r3["ok"] is False
@@ -312,6 +314,7 @@ def test_use_frida_keep_alive_hot_reload_rollback_drain_and_close(tmp_path):
     assert r3["safe_to_retry"] is True
     assert "Error: boom" in r3["error"]
     assert s_rollback.loaded is True
+    assert s_rollback.posts[-1]["payload"]["config"] == {"revision": 2}
 
     drained = ctrl.drain_session(sid, duration=0.05)
     assert drained["ok"] is True and drained["pid"] == 7777
