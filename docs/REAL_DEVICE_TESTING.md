@@ -73,9 +73,8 @@ call returns, and loads a hook that throws on purpose. The test passes when
 `drain_session` returns fresh events from the restored revision in the same PID.
 
 - [Secure Notes on an Android API 31 emulator](assets/android-code-mode.gif).
-  The capture shows the actual app screen alongside the MCP output. A native
-  early hook emits first and a deferred Java hook reads the length of a synthetic
-  string. `agent_ready` lists both hooks separately.
+  A native early hook emits first and a deferred Java hook reads the length
+  of a synthetic string. `agent_ready` lists both hooks separately.
 - [No Escape on an iPhone X with iOS 16.7.16](assets/ios-code-mode.gif).
   The MCP starts the closed app over USB. A native early hook emits first. A
   main-thread ObjC probe reads the length of a synthetic string, then a separate
