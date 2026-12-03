@@ -8,9 +8,9 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 
 These GIFs capture terminal output as the installed MCP server runs tests on an Android emulator and an iPhone X. Each run starts the app, installs early and deferred hooks, and verifies rollback in the same process. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
 
-| Android API 31 | iOS 16.7.16 |
+| Android API 31 · Secure Notes | iOS 16.7.16 |
 |---|---|
-| ![Live Android MCP capture showing native early and Java hooks, reload and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing native early, ObjC, Swift reflection and rollback](docs/assets/ios-code-mode.gif) |
+| ![Live Secure Notes screen and MCP output on Android showing native early and Java hooks, reload and rollback](docs/assets/android-code-mode.gif) | ![Live iOS MCP capture showing native early, ObjC, Swift reflection and rollback](docs/assets/ios-code-mode.gif) |
 
 [Original Android screen recording](docs/assets/demo.gif)
 

@@ -72,9 +72,10 @@ server. Each test invokes `use_frida`, prints selected device events as the
 call returns, submits a failing revision, and checks `drain_session` for
 fresh events from the restored revision in the same PID.
 
-- [Android API 31 emulator](assets/android-code-mode.gif). A native early hook
-  emits first. A deferred Java hook reads the length of a synthetic string.
-  `agent_ready` lists the early and deferred hooks separately.
+- [Secure Notes on an Android API 31 emulator](assets/android-code-mode.gif).
+  The capture shows the actual app screen alongside the MCP output. A native
+  early hook emits first and a deferred Java hook reads the length of a synthetic
+  string. `agent_ready` lists both hooks separately.
 - [iPhone X on iOS 16.7.16](assets/ios-code-mode.gif). The installed Swift
   fixture starts from `use_frida`. The native early hook emits first, the ObjC
   observer verifies it is on the main thread, and the Swift bridge reflects
