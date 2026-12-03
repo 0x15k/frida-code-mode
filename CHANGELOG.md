@@ -13,6 +13,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Return a failing exit status from `run` and `exec` when the agent reports an error.
 - Restore the previous loaded source and configuration after a failed REPL or MCP
   reload. The REPL now observes asynchronous startup errors.
+- Install ObjC hooks on the main queue so a composed bundle runs under iOS
+  **spawn**, not only attach. Messaging the ObjC runtime at the spawn-gate
+  crashes the target, so `runHooks` now accepts an `objc` bridge option and
+  defers installation until the run loop is pumping, mirroring the existing
+  `java` handling.
 
 ## [0.1.0] - 2026-12-02
 

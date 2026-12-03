@@ -28,7 +28,25 @@ Use `use_frida` to compile TypeScript with `frida-compile` and execute it inside
 
      runHooks([probe], { java: Java as any });
      ```
-2. **Never load two separate `frida-java-bridge` scripts into one process.** Two compiled bridge bundles collide to **zero events**. Always combine multiple Java hooks in one `runHooks([hookA, hookB], { java: Java as any })` call.
+   - On **iOS / macOS**, import `frida-objc-bridge` **once** and pass it as
+     `runHooks([...], { objc: ObjC as any })`. `runHooks` then installs hooks on
+     the ObjC main queue, which is required under **spawn**: the ObjC runtime
+     reports `available` at the spawn-gate, but *calling* into it there (e.g.
+     `ObjC.classes.NSBundle.mainBundle()`) crashes the target natively. Deferring
+     install to the main queue runs it only after resume, so the same bundle
+     works under both spawn and attach.
+     ```ts
+     import ObjC from "frida-objc-bridge";
+     import { defineHook, runHooks } from "./runtime.js";
+
+     const probe = defineHook("bundle-probe", (t) => {
+       const bundle = ObjC.classes.NSBundle.mainBundle();
+       t.installed({ bundle_id: bundle.bundleIdentifier().toString() });
+     });
+
+     runHooks([probe], { objc: ObjC as any });
+     ```
+2. **Never load two separate `frida-java-bridge` scripts into one process.** Two compiled bridge bundles collide to **zero events**. Always combine multiple Java hooks in one `runHooks([hookA, hookB], { java: Java as any })` call. The same single-bundle rule applies to `frida-objc-bridge` on iOS.
 3. **Removed Frida 16 APIs:**
    - Replace `Module.findExportByName(null, name)` with `Module.findGlobalExportByName(name)` (the old form throws `TypeError`).
    - Replace `Module.findExportByName(lib, name)` with `Process.getModuleByName(lib).findExportByName(name)` (or `Module.findExportByName(lib, name)` only on non-null module names where supported).
