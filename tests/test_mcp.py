@@ -7,8 +7,12 @@ importing the optional ``mcp`` extra, so they run in the base dev environment.
 from __future__ import annotations
 
 import importlib
+import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from types import ModuleType
 
 import pytest
 
@@ -18,7 +22,7 @@ from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import TransportKind
 from frida_code_mode.errors import CompilationError, FridaServerError
 from frida_code_mode.events import EventKind, HookEvent
-from frida_code_mode.mcp import McpController, _run_config, load_frida_use_skill
+from frida_code_mode.mcp import McpController, _run_config, build_server, load_frida_use_skill
 from frida_code_mode.runner import RunResult
 from frida_code_mode.session import CodeModeSession, SessionStats
 from frida_code_mode.transport.base import TransportState, TransportStatus
@@ -120,13 +124,14 @@ class _FakeCompiler:
         self._fail_on = fail_on
 
     def compile(self, entry, output, **kwargs):
-        src_text = Path(entry).read_text(encoding="utf-8") if Path(entry).exists() else ""
+        source = self._project_dir / entry
+        src_text = source.read_text(encoding="utf-8") if source.exists() else ""
         if self._fail_on and self._fail_on in src_text:
             raise CompilationError(f"TS2339: synthetic compile error for {self._fail_on}")
         out = Path(output)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(f"// compiled from {src_text[:40]}\n", encoding="utf-8")
-        return CompiledAgent.from_path(out, Path(entry))
+        return CompiledAgent.from_path(out, source)
 
 
 def test_load_frida_use_skill_contains_frida17_rules():
@@ -223,7 +228,7 @@ def test_use_frida_oneshot_truncates_max_events(tmp_path):
         max_events=2,
     )
     assert res["ok"] is True
-    assert res["session_id"] is None
+    assert res["generation"] is None and res["session_id"] is None
     assert res["total_events"] == 5
     assert res["truncated"] is True
     assert len(res["events"]) == 2
@@ -354,3 +359,146 @@ def test_use_frida_keep_alive_initial_runtime_error_cleans_up(tmp_path):
     assert res["session_id"] is None
     assert transport.stopped is True
     assert ctrl.list_sessions() == []
+
+
+_COUNTER_READY = {
+    "type": "send",
+    "payload": {"_fcm": {"v": 1, "kind": "agent_ready", "hook": None, "seq": 1, "ts": 1}},
+}
+_COUNTER_HIT = {
+    "type": "send",
+    "payload": {"_fcm": {"v": 1, "kind": "hook_hit", "hook": "counter", "seq": 2, "ts": 2}, "count": 1},
+}
+
+
+def _counter_entry(tmp_path, revision):
+    entry = tmp_path / f"counter-{revision}.ts"
+    entry.write_text(
+        f"// {revision}\n"
+        'import { runHooks } from "./runtime.js";\n'
+        'runHooks([], { queries: { readCounter: () => ({ ok: true, value: { count: 1 } }) } });\n',
+        encoding="utf-8",
+    )
+    return entry.name
+
+
+def _counter_dispatch(name, _args):
+    if name is None:
+        return {"ok": True, "json": '["readCounter"]'}
+    if name == "readCounter":
+        return {"ok": True, "json": '{"count":1}'}
+    return {"ok": False, "error": "unknown_query"}
+
+
+def _counter_controller(tmp_path, *scripts):
+    transport = _FakeTransport(FakeDevice(scripts=list(scripts), spawn_pid=7777))
+    return McpController(
+        workspace_fn=lambda: tmp_path,
+        compiler_factory=lambda path: _FakeCompiler(path, fail_on="BAD_SYNTAX"),
+        transport_factory=lambda _: transport,
+    )
+
+
+def _start_counter(ctrl, entry):
+    return ctrl.use_frida(
+        package=_TARGET, entry=entry, keep_alive=True, ensure_server=False,
+        description="Start counter", duration=0.02,
+    )
+
+
+def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkeypatch):
+    tools = {}
+
+    class RecordingFastMCP:
+        def __init__(self, _name):
+            pass
+
+        def tool(self):
+            def record(function):
+                tools[function.__name__] = function
+                return function
+            return record
+
+        def resource(self, _uri):
+            return lambda function: function
+
+    module = ModuleType("mcp.server.fastmcp")
+    module.FastMCP = RecordingFastMCP
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", module)
+
+    script = FakeScript("counter", emissions=[_COUNTER_READY], query_dispatcher=_counter_dispatch)
+    ctrl = _counter_controller(tmp_path, script)
+    started = _start_counter(ctrl, _counter_entry(tmp_path, "first"))
+    g1, sid = started["generation"], started["session_id"]
+    assert started["pid"] == 7777 and g1
+    assert ctrl.list_sessions()[0]["generation"] == g1
+    build_server(ctrl)
+    assert json.loads(tools["call_export"](sid)) == {
+        "ok": True, "session_id": sid, "generation": g1, "queries": ["readCounter"],
+    }
+    script._handler(_COUNTER_HIT, None)
+    assert json.loads(tools["call_export"](sid, "readCounter", [], g1)) == {
+        "ok": True, "session_id": sid, "generation": g1, "value": {"count": 1},
+    }
+    drained = ctrl.drain_session(sid, duration=0.02)
+    assert drained["hits_by_hook"] == {"counter": 1}
+    assert ctrl.close_session(sid)["ok"] is True
+    assert ctrl.call_export(sid) == {
+        "ok": False, "session_id": sid, "generation": None,
+        "error_code": "unknown_session", "error": "Unknown or closed session.",
+    }
+
+
+def test_mcp_generation_survives_compile_failure_and_changes_on_rollback(tmp_path):
+    entered, release = Event(), Event()
+
+    def dispatch(name, args):
+        if name == "readCounter":
+            entered.set()
+            assert release.wait(1)
+        return _counter_dispatch(name, args)
+
+    first = FakeScript("first", emissions=[_COUNTER_READY], query_dispatcher=_counter_dispatch)
+    second = FakeScript("second", emissions=[_COUNTER_READY], query_dispatcher=_counter_dispatch)
+    rejected = FakeScript("rejected", emissions=[{"type": "error", "description": "Fixture error"}])
+    restored = FakeScript("restored", emissions=[_COUNTER_READY], query_dispatcher=dispatch)
+    ctrl = _counter_controller(tmp_path, first, second, rejected, restored)
+    started = _start_counter(ctrl, _counter_entry(tmp_path, "first"))
+    g1, sid = started["generation"], started["session_id"]
+
+    def reload(revision):
+        return ctrl.use_frida(
+            session_id=sid, entry=_counter_entry(tmp_path, revision), description="Reload counter",
+            duration=0.02,
+        )
+
+    compile_error = reload("BAD_SYNTAX")
+    assert compile_error["stage"] == "compile" and compile_error["generation"] == g1
+    assert ctrl.call_export(sid)["generation"] == g1
+    reloaded = reload("second")
+    assert reloaded["pid"] == 7777 and reloaded["generation"] != g1
+    rollback = reload("rejected")
+    assert rollback["rolled_back"] is True and rollback["generation"] != reloaded["generation"]
+    assert rollback["agent_sha256"] == reloaded["agent_sha256"]
+    stale = ctrl.call_export(sid, name="readCounter", expected_generation=reloaded["generation"])
+    assert stale["error_code"] == "stale_generation" and stale["generation"] == rollback["generation"]
+    assert stale["error"] == "The active script generation changed. Discover queries again."
+    unknown = ctrl.call_export(sid, name="missing", expected_generation=rollback["generation"])
+    assert unknown["error_code"] == "unknown_query"
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        query = executor.submit(
+            ctrl.call_export, sid, name="readCounter", expected_generation=rollback["generation"],
+        )
+        try:
+            assert entered.wait(1)
+            restored._handler(_COUNTER_HIT, None)
+            busy_reload = reload("busy")
+            assert busy_reload["stage"] == "session" and busy_reload["error_code"] == "busy"
+            assert busy_reload["ok"] is False
+            drained_after_busy_reload = ctrl.drain_session(sid, duration=0.02)
+            assert drained_after_busy_reload["hits_by_hook"] == {"counter": 1}
+        finally:
+            release.set()
+        assert query.result(timeout=1)["ok"] is True
+    assert ctrl.close_session(sid)["ok"] is True

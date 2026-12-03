@@ -31,7 +31,7 @@ from typing import Any
 from .cli import _default_project_dir, _event_to_dict
 from .compiler import CompiledAgent, HookCompiler
 from .config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
-from .errors import FridaCodeModeError, SessionError
+from .errors import ExportCallError, FridaCodeModeError, SessionError
 from .events import EventKind, HookEvent
 from .runner import CodeModeRunner
 from .session import AgentReloadError, CodeModeSession
@@ -113,7 +113,7 @@ def _summarize_events(
     }
 
 
-@dataclass
+@dataclass(frozen=True)
 class _ManagedSession:
     session_id: str
     package: str
@@ -122,7 +122,11 @@ class _ManagedSession:
     session: CodeModeSession
     config: RunConfig
     project_dir: Path
-    last_sha256: str | None = None
+
+
+def _revision_metadata(session: CodeModeSession | None) -> dict[str, str | None]:
+    generation, sha256 = session.active_revision(label=_MCP_SCRIPT_LABEL) if session else (None, None)
+    return {"generation": generation, "agent_sha256": sha256}
 
 
 def _find_runtime_error(events: list[HookEvent]) -> tuple[HookEvent | None, str | None]:
@@ -236,16 +240,54 @@ class McpController:
 
     def list_sessions(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
-                {
-                    "session_id": m.session_id,
-                    "package": m.package,
-                    "platform": m.platform,
-                    "pid": m.session.pid,
-                    "agent_sha256": m.last_sha256,
-                }
-                for m in self._sessions.values()
-            ]
+            sessions = tuple(self._sessions.values())
+        return [
+            {
+                "session_id": managed.session_id,
+                "package": managed.package,
+                "platform": managed.platform,
+                "pid": managed.session.pid,
+                **_revision_metadata(managed.session),
+            }
+            for managed in sessions
+        ]
+
+    def call_export(
+        self,
+        session_id: str,
+        *,
+        name: str | None = None,
+        args: list[object] | None = None,
+        expected_generation: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            managed = self._sessions.get(session_id)
+        if managed is None:
+            return {
+                "ok": False,
+                "session_id": session_id,
+                "generation": None,
+                "error_code": "unknown_session",
+                "error": "Unknown or closed session.",
+            }
+        try:
+            result = managed.session.call_export(
+                label=_MCP_SCRIPT_LABEL, name=name, args=args, expected_generation=expected_generation,
+            )
+        except ExportCallError as error:
+            return {
+                "ok": False,
+                "session_id": session_id,
+                "generation": error.generation,
+                "error_code": error.code,
+                "error": str(error),
+            }
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "generation": result.generation,
+            ("queries" if name is None else "value"): result.value,
+        }
 
     def _compile_input(
         self,
@@ -300,6 +342,7 @@ class McpController:
             return {
                 "ok": False,
                 "stage": "validation",
+                **_revision_metadata(None),
                 "safe_to_retry": True,
                 "error": "Provide exactly one of `code` (inline TypeScript) or `entry` (file path).",
             }
@@ -312,6 +355,7 @@ class McpController:
                 return {
                     "ok": False,
                     "stage": "session",
+                    **_revision_metadata(None),
                     "safe_to_retry": False,
                     "error": f"Unknown session_id {session_id!r}. Start a new session with keep_alive=True.",
                 }
@@ -322,6 +366,7 @@ class McpController:
                 return {
                     "ok": False,
                     "stage": "validation",
+                    **_revision_metadata(None),
                     "safe_to_retry": True,
                     "error": "`package` is required when starting a new session.",
                 }
@@ -338,17 +383,15 @@ class McpController:
                 "stage": "compile",
                 "safe_to_retry": True,
                 "session_id": session_id,
+                **_revision_metadata(managed.session if managed else None),
                 "error": str(exc),
             }
-
-        sha256 = compiled.sha256 if compiled else None
 
         if managed is not None:
             return self._reload_managed(
                 managed,
                 description=description,
                 artifact=compiled or artifact_path,
-                sha256=sha256,
                 duration=duration,
                 max_events=max_events,
                 hooks=tuple(hooks or ()),
@@ -378,7 +421,6 @@ class McpController:
                 project_dir=project_dir,
                 description=description,
                 artifact=compiled or artifact_path,
-                sha256=sha256,
                 duration=duration,
                 max_events=max_events,
             )
@@ -394,6 +436,7 @@ class McpController:
             "session_id": None,
             "pid": None,
             "reloaded": False,
+            "generation": None,
             "agent_sha256": result.agent_sha256,
             "termination_reason": result.stats.termination_reason if result.stats else None,
             **({"stage": "runtime_init", "error": err_msg} if err_event else {}),
@@ -407,7 +450,6 @@ class McpController:
         project_dir: Path,
         description: str,
         artifact: CompiledAgent | Path,
-        sha256: str | None,
         duration: float,
         max_events: int,
     ) -> dict[str, Any]:
@@ -442,6 +484,7 @@ class McpController:
                     "description": description,
                     "package": config.target.package,
                     "session_id": None,
+                    **_revision_metadata(None),
                     "pid": session.pid,
                     "error": err_msg,
                     **summary,
@@ -460,10 +503,9 @@ class McpController:
             session=session,
             config=config,
             project_dir=project_dir,
-            last_sha256=sha256,
         )
         with self._lock:
-            self._sessions[sid] = managed
+            self._sessions = {**self._sessions, sid: managed}
         summary = _summarize_events(events, max_events=max_events)
         return {
             "ok": True,
@@ -472,7 +514,7 @@ class McpController:
             "session_id": sid,
             "pid": session.pid,
             "reloaded": False,
-            "agent_sha256": sha256,
+            **_revision_metadata(session),
             "termination_reason": session.stats.termination_reason,
             **summary,
         }
@@ -483,7 +525,6 @@ class McpController:
         *,
         description: str,
         artifact: CompiledAgent | Path,
-        sha256: str | None,
         duration: float,
         max_events: int,
         hooks: tuple[str, ...],
@@ -499,7 +540,6 @@ class McpController:
             if error is not None:
                 raise SessionError(error)
 
-        managed.session.drain()
         try:
             managed.session.reload(
                 artifact,
@@ -507,10 +547,20 @@ class McpController:
                 select_hooks=select,
                 agent_config=cfg,
                 verify_startup=verify_startup,
+                discard_pending_events=True,
             )
+        except ExportCallError as error:
+            return {
+                "ok": False,
+                "stage": "session",
+                "error_code": error.code,
+                "error": str(error),
+                "session_id": managed.session_id,
+                "generation": error.generation,
+                "agent_sha256": None,
+                "safe_to_retry": error.code == "busy",
+            }
         except AgentReloadError as error:
-            if not error.previous_active:
-                managed.last_sha256 = None
             return {
                 "ok": False,
                 "stage": "runtime_init",
@@ -521,12 +571,11 @@ class McpController:
                 "session_id": managed.session_id,
                 "pid": managed.session.pid,
                 "reloaded": False,
-                "agent_sha256": managed.last_sha256,
+                **_revision_metadata(managed.session),
                 "error": str(error),
                 **_summarize_events(events, max_events=max_events),
             }
 
-        managed.last_sha256 = sha256
         summary = _summarize_events(events, max_events=max_events)
         return {
             "ok": True,
@@ -535,7 +584,7 @@ class McpController:
             "session_id": managed.session_id,
             "pid": managed.session.pid,
             "reloaded": True,
-            "agent_sha256": sha256,
+            **_revision_metadata(managed.session),
             "termination_reason": managed.session.stats.termination_reason,
             **summary,
         }
@@ -682,6 +731,19 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
                 project=project,
             ),
             default=str,
+        )
+
+    @server.tool()
+    def call_export(
+        session_id: str,
+        name: str | None = None,
+        args: list[object] | None = None,
+        expected_generation: str | None = None,
+    ) -> str:
+        """Discover live queries by omitting name, or invoke one for the discovered generation."""
+        return json.dumps(
+            ctrl.call_export(session_id, name=name, args=args, expected_generation=expected_generation),
+            allow_nan=False,
         )
 
     @server.tool()
