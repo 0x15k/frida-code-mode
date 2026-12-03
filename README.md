@@ -4,7 +4,15 @@
 
 Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled after `use_figma` and Playwright `run_code`), as a **human pentester CLI & live REPL** (`init` / `exec` / `repl`), or as a **Python SDK** embedded into DAST pipelines.
 
-![frida-code-mode live demo on Android API 31](docs/assets/demo.gif)
+## Device demos
+
+These short GIFs summarize actual MCP responses from an Android emulator and an iPhone. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
+
+| Android API 31 | iOS 16.7.16 |
+|---|---|
+| ![Android MCP replay showing Java, same-PID reload and rollback](docs/assets/android-code-mode.gif) | ![iOS MCP replay showing ObjC, same-PID reload and Swift type reflection](docs/assets/ios-code-mode.gif) |
+
+[Original Android screen recording](docs/assets/demo.gif)
 
 ---
 

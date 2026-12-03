@@ -63,3 +63,17 @@ PACKAGE=com.android.settings    # an authorized target
   **attributed** to the right hook;
 - the Java bridge is bundled once and actually produces events;
 - transport/server recovery holds under a mid-run server kill.
+
+
+## Recorded MCP checks
+
+The [Android replay](assets/android-code-mode.gif) shows a synthetic TypeScript
+probe on an API 31 emulator, followed by a Java call, a failing revision and
+new events from the previous revision in the same PID.
+
+The [iOS replay](assets/ios-code-mode.gif) combines two runs on an iPhone with
+iOS 16.7.16. An ObjC probe called Foundation with a synthetic string and passed
+spawn, attach, reload and rollback checks. A separate cold start of the Swift
+fixture returned `Swift.available: true` and found `SmokeReading` in the
+`FCMSwiftFixture` module by using the imported `frida-swift-bridge`. Swift
+reflection and the ObjC rollback were observed in separate sessions.
