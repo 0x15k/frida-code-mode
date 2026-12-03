@@ -273,6 +273,92 @@ test("a hook that throws in install is reported and does not stop siblings", () 
   }
 });
 
+test("agent_ready reports Swift availability only when the bridge is declared", () => {
+  const env = installEnv();
+  try {
+    const hook = defineHook("s", (t) => t.installed());
+    runHooks([hook], { swift: { available: true } });
+    env.timers.forEach((fire) => fire());
+
+    const ready = env.sent.find((m) => envelopeOf(m).kind === "agent_ready")!;
+    assert.equal(ready.swift, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test("agent_ready omits swift when the Swift bridge is not declared", () => {
+  const env = installEnv();
+  try {
+    const hook = defineHook("s", (t) => t.installed());
+    runHooks([hook]);
+    env.timers.forEach((fire) => fire());
+
+    const ready = env.sent.find((m) => envelopeOf(m).kind === "agent_ready")!;
+    assert.equal("swift" in ready, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("a declared but unavailable Swift bridge emits one actionable log before install", () => {
+  const env = installEnv();
+  try {
+    const hook = defineHook("s", (t) => t.installed());
+    runHooks([hook], { swift: { available: false } });
+    env.timers.forEach((fire) => fire());
+
+    // The warning is agent-level and precedes the deferred hook install.
+    assert.deepEqual(kindsOf(env), ["log", "hook_installed", "agent_ready"]);
+    const warn = env.sent[0];
+    assert.equal(envelopeOf(warn).hook, null);
+    assert.match(warn.message as string, /Swift/);
+    const ready = env.sent.find((m) => envelopeOf(m).kind === "agent_ready")!;
+    assert.equal(ready.swift, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("a live Swift bridge emits no availability warning", () => {
+  const env = installEnv();
+  try {
+    const hook = defineHook("s", (t) => t.installed());
+    runHooks([hook], { swift: { available: true } });
+    env.timers.forEach((fire) => fire());
+
+    assert.equal(kindsOf(env).includes("log"), false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("the Swift option does not change the install path; ObjC still routes install", () => {
+  const env = installEnv();
+  try {
+    let scheduledOnMainQueue = false;
+    const mainQueue = {};
+    const objc = {
+      available: true,
+      mainQueue,
+      schedule: (queue: unknown, fn: () => void) => {
+        scheduledOnMainQueue = queue === mainQueue;
+        fn();
+      },
+    };
+    const hook = defineHook("s", (t) => t.installed());
+
+    runHooks([hook], { objc, swift: { available: true } });
+    env.timers.forEach((fire) => fire());
+
+    assert.equal(scheduledOnMainQueue, true);
+    const ready = env.sent.find((m) => envelopeOf(m).kind === "agent_ready")!;
+    assert.equal(ready.swift, true);
+  } finally {
+    env.restore();
+  }
+});
+
 test("start() is idempotent across config and the timer fallback", () => {
   const env = installEnv();
   try {

@@ -55,6 +55,16 @@ Use `use_frida` to compile TypeScript with `frida-compile` and execute it inside
      always run (no per-run config or selection). Mix them freely with deferred
      hooks in one `runHooks([early, deferred], { objc: ObjC as any })` call;
      `agent_ready` reports both sets.
+   - **Swift** hooks use `frida-swift-bridge`: import it once, gate on
+     `Swift.available`, and intercept via native symbols (`Module` /
+     `Interceptor`) or the bridge's own API. The Swift bridge exposes no
+     `perform` / `schedule`, so it does not change where hooks install — pass
+     `objc` for the spawn-safe main-queue path (every Swift app also links the
+     ObjC runtime), or mark native-only work `early`. Declare the bridge with
+     `runHooks([...], { objc: ObjC as any, swift: Swift as any })`: `runHooks`
+     then reports Swift availability in `agent_ready`, and if Swift is declared
+     but not live it emits one actionable `log` rather than letting each Swift
+     hook fail opaquely inside the bridge.
 2. **Never load two separate `frida-java-bridge` scripts into one process.** Two compiled bridge bundles collide to **zero events**. Always combine multiple Java hooks in one `runHooks([hookA, hookB], { java: Java as any })` call. The same single-bundle rule applies to `frida-objc-bridge` on iOS.
 3. **Removed Frida 16 APIs:**
    - Replace `Module.findExportByName(null, name)` with `Module.findGlobalExportByName(name)` (the old form throws `TypeError`).

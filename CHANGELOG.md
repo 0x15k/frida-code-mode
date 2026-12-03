@@ -7,6 +7,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `runHooks(hooks, { swift })`: declare a bundle's `frida-swift-bridge` import
+  so the runtime can gate on it. The Swift bridge has no `perform`/`schedule`
+  primitive, so the option does not change where hooks install (Swift
+  interception still rides the ObjC main-queue path on a spawn-gated iOS
+  process, or the direct path otherwise); when Swift is declared but not live
+  (`Swift.available` is false) `runHooks` emits one actionable agent-level
+  `log` instead of letting each Swift hook fail opaquely inside the bridge, and
+  reports Swift availability in `agent_ready`.
 - `defineHook(id, fn, { early: true })`: a native-only hook that installs
   synchronously at script load, while a spawned target is still paused — before
   `resume()` and before the host posts config — so early-boot interception is

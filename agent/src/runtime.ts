@@ -153,6 +153,11 @@ function objcIsLive(objc: { available?: boolean } | undefined): boolean {
   return !!objc && objc.available === true;
 }
 
+/** True when the Swift bridge is importable and live in this process. */
+function swiftIsLive(swift: { available?: boolean } | undefined): boolean {
+  return !!swift && swift.available === true;
+}
+
 export interface RunOptions {
   /**
    * The imported Java bridge module (`import Java from "frida-java-bridge"`),
@@ -179,6 +184,20 @@ export interface RunOptions {
     mainQueue?: unknown;
     schedule?: (queue: unknown, work: () => void) => void;
   };
+  /**
+   * The imported Swift bridge module (`import Swift from "frida-swift-bridge"`),
+   * or undefined on non-Swift targets. Unlike the Java and ObjC bridges, the
+   * Swift bridge exposes no `perform` or scheduling primitive, so passing it
+   * does NOT change where hooks install: Swift interception still rides the
+   * ObjC main-queue path on a spawn-gated iOS process (pass `objc` as well), or
+   * the direct path otherwise. What `swift` adds is a readiness signal — when a
+   * bundle declares it uses Swift but the runtime is not live
+   * (`Swift.available` is false), `runHooks` emits one actionable agent-level
+   * `log` instead of letting each Swift hook fail opaquely inside the bridge,
+   * and reports Swift availability in `agent_ready`. Importing the bridge ONCE
+   * here also avoids the two-bridge collision.
+   */
+  swift?: { available?: boolean };
 }
 
 /**
@@ -209,10 +228,22 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
   };
 
   const installAll = (): void => {
+    // A bundle may declare the Swift bridge via `options.swift`. The bridge has
+    // no scheduling primitive to route through, so the only thing to do here is
+    // surface a clear, actionable signal when it was declared but is not live —
+    // otherwise each Swift hook would fail opaquely inside the bridge.
+    if (options.swift !== undefined && !swiftIsLive(options.swift)) {
+      emit("log", null, {
+        message:
+          "Swift bridge declared but not available in this process; Swift hooks may fail to install.",
+        runtime: "swift",
+      });
+    }
     for (const hook of selected) installOne(hook, config);
     emit("agent_ready", null, {
       hooks: selected.map((h) => h.id),
       early: earlyHooks.map((h) => h.id),
+      ...(options.swift !== undefined ? { swift: swiftIsLive(options.swift) } : {}),
     });
   };
 
