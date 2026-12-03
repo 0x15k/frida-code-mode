@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Discover optional descriptions and JSON Schemas for live queries with
+  `call_export(describe=True)`.
+- Attach the host's script generation to telemetry so events can be attributed
+  to the correct revision after a reload or rollback.
+
+### Fixed
+
+- Keep MCP requests responsive during compilation and observation windows.
+  Drains and reload verification serialize reads from the same event queue.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

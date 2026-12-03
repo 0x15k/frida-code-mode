@@ -460,6 +460,35 @@ def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkey
     }
 
 
+def test_mcp_query_discovery_includes_metadata_on_request(tmp_path, monkeypatch):
+    descriptions = {
+        "readCounter": {"description": "Read the counter", "resultSchema": {"type": "object"}},
+    }
+    script = FakeScript("counter", emissions=[_COUNTER_READY], query_dispatcher=_counter_dispatch)
+    ordinary_dispatch = script.fcm_query
+
+    def dispatch(name, args, describe=False):
+        if not describe:
+            return ordinary_dispatch(name, args)
+        assert (name, args) == (None, "[]")
+        return {"ok": True, "json": json.dumps({"queries": ["readCounter"], "descriptions": descriptions})}
+
+    monkeypatch.setattr(script, "fcm_query", dispatch)
+    ctrl = _counter_controller(tmp_path, script)
+    started = _start_counter(ctrl, _counter_entry(tmp_path, "described"))
+    sid, generation = started["session_id"], started["generation"]
+    tools = _record_mcp_tools(monkeypatch, ctrl)
+    try:
+        assert asyncio.run(_invoke_mcp_tool(tools["call_export"], sid, describe=True)) == {
+            "ok": True, "session_id": sid, "generation": generation,
+            "queries": ["readCounter"], "descriptions": descriptions,
+        }
+        response = ctrl.call_export(sid, name="readCounter", expected_generation=generation, describe=True)
+        assert response["error_code"] == "invalid_args"
+    finally:
+        ctrl.close_session(sid)
+
+
 def test_mcp_close_session_can_interrupt_a_pending_export(tmp_path, monkeypatch):
     async def verify():
         loop = asyncio.get_running_loop()

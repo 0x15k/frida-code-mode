@@ -25,7 +25,7 @@ import threading
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +123,7 @@ class _ManagedSession:
     session: CodeModeSession
     config: RunConfig
     project_dir: Path
+    events_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def _revision_metadata(session: CodeModeSession | None) -> dict[str, str | None]:
@@ -260,6 +261,7 @@ class McpController:
         name: str | None = None,
         args: list[object] | None = None,
         expected_generation: str | None = None,
+        describe: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             managed = self._sessions.get(session_id)
@@ -274,6 +276,7 @@ class McpController:
         try:
             result = managed.session.call_export(
                 label=_MCP_SCRIPT_LABEL, name=name, args=args, expected_generation=expected_generation,
+                describe=describe,
             )
         except ExportCallError as error:
             return {
@@ -283,12 +286,14 @@ class McpController:
                 "error_code": error.code,
                 "error": str(error),
             }
-        return {
+        payload = {
             "ok": True,
             "session_id": session_id,
             "generation": result.generation,
-            ("queries" if name is None else "value"): result.value,
         }
+        if describe and isinstance(result.value, dict):
+            return {**payload, "queries": result.value["queries"], "descriptions": result.value["descriptions"]}
+        return {**payload, ("queries" if name is None else "value"): result.value}
 
     def _compile_input(
         self,
@@ -542,14 +547,16 @@ class McpController:
                 raise SessionError(error)
 
         try:
-            managed.session.reload(
-                artifact,
-                label=_MCP_SCRIPT_LABEL,
-                select_hooks=select,
-                agent_config=cfg,
-                verify_startup=verify_startup,
-                discard_pending_events=True,
-            )
+            # Keep external drains from consuming the candidate's startup events.
+            with managed.events_lock:
+                managed.session.reload(
+                    artifact,
+                    label=_MCP_SCRIPT_LABEL,
+                    select_hooks=select,
+                    agent_config=cfg,
+                    verify_startup=verify_startup,
+                    discard_pending_events=True,
+                )
         except ExportCallError as error:
             return {
                 "ok": False,
@@ -601,7 +608,8 @@ class McpController:
             managed = self._sessions.get(session_id)
         if managed is None:
             return {"ok": False, "error": f"Unknown session_id {session_id!r}"}
-        events = list(managed.session.stream(timeout=duration))
+        with managed.events_lock:
+            events = list(managed.session.stream(timeout=duration))
         return {
             "ok": True,
             "session_id": session_id,
@@ -654,6 +662,12 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
 
     ctrl = controller or McpController()
     server = FastMCP("frida-code-mode")
+    build_lock = threading.Lock()
+
+    def run_build(tool: Callable[..., dict[str, Any]], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        # A managed bundle can share its output path with a second compile.
+        with build_lock:
+            return tool(*args, **kwargs)
 
     @server.resource(_SKILL_URI)
     def frida_use_skill() -> str:
@@ -671,7 +685,7 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         return json.dumps(ctrl.ensure_server(serial=serial, version=version, force=force))
 
     @server.tool()
-    def use_frida(
+    async def use_frida(
         package: str | None = None,
         platform: str = "android",
         description: str = "Run Frida TypeScript instrumentation",
@@ -708,7 +722,8 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         calls with automatic rollback on runtime errors.
         """
         return json.dumps(
-            ctrl.use_frida(
+            await asyncio.to_thread(
+                run_build, ctrl.use_frida,
                 description=description,
                 package=package,
                 platform=platform,
@@ -740,40 +755,42 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         name: str | None = None,
         args: list[object] | None = None,
         expected_generation: str | None = None,
+        describe: bool = False,
     ) -> str:
-        """Discover live queries by omitting name, or invoke one for the discovered generation."""
+        """Discover queries, optionally with descriptions and schemas, or invoke a pinned query."""
         # Keep close_session and other requests responsive while Frida is waiting.
         result = await asyncio.to_thread(
             ctrl.call_export, session_id, name=name, args=args, expected_generation=expected_generation,
+            describe=describe,
         )
         return json.dumps(result, allow_nan=False)
 
     @server.tool()
-    def drain_session(session_id: str, duration: float = 2.0, max_events: int = 200) -> str:
+    async def drain_session(session_id: str, duration: float = 2.0, max_events: int = 200) -> str:
         """Collect newly emitted events from a live `keep_alive` session."""
         return json.dumps(
-            ctrl.drain_session(session_id, duration=duration, max_events=max_events),
+            await asyncio.to_thread(ctrl.drain_session, session_id, duration=duration, max_events=max_events),
             default=str,
         )
 
     @server.tool()
-    def close_session(session_id: str, kill_process: bool = False) -> str:
+    async def close_session(session_id: str, kill_process: bool = False) -> str:
         """Detach and tear down a live `keep_alive` session."""
-        return json.dumps(ctrl.close_session(session_id, kill_process=kill_process))
+        return json.dumps(await asyncio.to_thread(ctrl.close_session, session_id, kill_process=kill_process))
 
     @server.tool()
-    def list_sessions() -> str:
+    async def list_sessions() -> str:
         """List active keep-alive Frida Code Mode sessions."""
-        return json.dumps(ctrl.list_sessions())
+        return json.dumps(await asyncio.to_thread(ctrl.list_sessions))
 
     @server.tool()
-    def compile_hook(entry: str, output: str, project: str | None = None) -> str:
+    async def compile_hook(entry: str, output: str, project: str | None = None) -> str:
         """Compile a TS/JS hook entry into a Frida agent; returns sha256 + size."""
         proj = Path(project).resolve() if project else _default_project_dir()
-        return json.dumps(ctrl.compile_hook(entry, output, project=str(proj)))
+        return json.dumps(await asyncio.to_thread(run_build, ctrl.compile_hook, entry, output, project=str(proj)))
 
     @server.tool()
-    def run_hook(
+    async def run_hook(
         entry: str,
         package: str,
         platform: str = "android",
@@ -794,7 +811,8 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         """Compile (if a .ts) and run a hook file on the device (compat wrapper)."""
         proj = Path(project).resolve() if project else _default_project_dir()
         return json.dumps(
-            ctrl.use_frida(
+            await asyncio.to_thread(
+                run_build, ctrl.use_frida,
                 description=f"run_hook {Path(entry).name}",
                 package=package,
                 platform=platform,

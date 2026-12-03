@@ -164,6 +164,23 @@ export type QueryReply =
 
 export type QueryHandler = (args: readonly unknown[]) => QueryReply | Promise<QueryReply>;
 
+export type JsonValue =
+  | null | boolean | number | string
+  | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+/** JSON Schema supplied for discovery. Query handlers own argument and result semantics. */
+export type JsonSchema = boolean | { readonly [key: string]: JsonValue };
+
+export interface QueryDescription {
+  readonly description?: string;
+  readonly argsSchema?: JsonSchema;
+  readonly resultSchema?: JsonSchema;
+}
+
+export interface QueryDefinition extends QueryDescription {
+  readonly handler: QueryHandler;
+}
+
 type QueryWireError =
   | "agent_not_ready" | "query_not_ready" | "unknown_query" | "invalid_args"
   | "invalid_result" | "result_too_large" | "handler_error";
@@ -215,15 +232,64 @@ function encodeQueryResult(value: unknown): QueryWireReply {
   }
 }
 
-function registerQueries(queries: Readonly<Record<string, QueryHandler>>, ready: () => boolean): void {
-  const handlers = new Map(Object.entries(queries));
-  const names = [...handlers.keys()].sort();
+function isSchemaShape(value: unknown): boolean {
+  return typeof value === "boolean"
+    || (typeof value === "object" && value !== null && !Array.isArray(value));
+}
+
+function describeQueries(
+  names: readonly string[],
+  definitions: ReadonlyMap<string, QueryHandler | QueryDefinition>,
+): QueryWireReply {
+  const descriptions: Record<string, QueryDescription> = {};
+  for (const name of names) {
+    const definition = definitions.get(name);
+    if (!definition || typeof definition === "function") continue;
+    const { description, argsSchema, resultSchema } = definition;
+    if ((description !== undefined && typeof description !== "string")
+      || (argsSchema !== undefined && !isSchemaShape(argsSchema))
+      || (resultSchema !== undefined && !isSchemaShape(resultSchema))) {
+      return { ok: false, error: "invalid_result" };
+    }
+    if (description !== undefined || argsSchema !== undefined || resultSchema !== undefined) {
+      Object.defineProperty(descriptions, name, {
+        enumerable: true,
+        value: {
+          ...(description !== undefined ? { description } : {}),
+          ...(argsSchema !== undefined ? { argsSchema } : {}),
+          ...(resultSchema !== undefined ? { resultSchema } : {}),
+        },
+      });
+    }
+  }
+  // Encoding now preserves metadata even if the source definition is changed later.
+  return encodeQueryResult({ queries: names, descriptions });
+}
+
+function registerQueries(
+  queries: Readonly<Record<string, QueryHandler | QueryDefinition>>,
+  ready: () => boolean,
+): void {
+  const definitions = new Map(Object.entries(queries));
+  const names = [...definitions.keys()].sort();
   if (names.some((name) => !QUERY_NAME.test(name))) {
     throw new TypeError("Invalid query registration name.");
   }
+  const handlers = new Map([...definitions].map(([name, definition]) => [
+    name, typeof definition === "function" ? definition : definition.handler,
+  ]));
+  const discovery = encodeQueryResult(names);
+  const description = describeQueries(names, definitions);
 
-  async function fcmQuery(name: string | null, argsJson: string): Promise<QueryWireReply> {
+  async function fcmQuery(
+    name: string | null, argsJson: string, describe: boolean | null = false,
+  ): Promise<QueryWireReply> {
     if (!ready()) return { ok: false, error: "agent_not_ready" };
+    // Frida appends null as the binary payload for callers that omit the third argument.
+    const withDescriptions = describe ?? false;
+    if (typeof withDescriptions !== "boolean" || (withDescriptions && name !== null)) {
+      return { ok: false, error: "invalid_args" };
+    }
 
     let args: unknown;
     try {
@@ -236,7 +302,8 @@ function registerQueries(queries: Readonly<Record<string, QueryHandler>>, ready:
     }
     if (!Array.isArray(args) || !isJsonValue(args)) return { ok: false, error: "invalid_args" };
     if (name === null) {
-      return args.length === 0 ? encodeQueryResult(names) : { ok: false, error: "invalid_args" };
+      if (args.length !== 0) return { ok: false, error: "invalid_args" };
+      return withDescriptions ? description : discovery;
     }
 
     const handler = handlers.get(name);
@@ -258,7 +325,7 @@ function registerQueries(queries: Readonly<Record<string, QueryHandler>>, ready:
 
 export interface RunOptions {
   /** Optional observational queries served by this bundle after runtime startup. */
-  queries?: Readonly<Record<string, QueryHandler>>;
+  queries?: Readonly<Record<string, QueryHandler | QueryDefinition>>;
   /**
    * The imported Java bridge module (`import Java from "frida-java-bridge"`),
    * or undefined on non-Android targets. When provided and live, hooks run

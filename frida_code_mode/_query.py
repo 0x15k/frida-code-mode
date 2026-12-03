@@ -72,9 +72,44 @@ def probe_dispatcher(script: Any) -> bool:
         raise _binding_error(exc) from exc
 
 
-def invoke_dispatcher(script: Any, name: str | None, args_json: str) -> JSONValue:
+def _discovery_names(value: JSONValue) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or not all(isinstance(item, str) and _QUERY_NAME.fullmatch(item) for item in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ExportCallError("invalid_result")
+    return sorted(value)
+
+
+def _query_descriptions(value: JSONValue) -> JSONValue:
+    # A 0.3 dispatcher ignores the extra argument and returns its normal name list.
+    if isinstance(value, list):
+        return {"queries": _discovery_names(value), "descriptions": {}}
+    if not isinstance(value, dict) or value.keys() != {"queries", "descriptions"}:
+        raise ExportCallError("invalid_result")
+    names = _discovery_names(value["queries"])
+    descriptions = value["descriptions"]
+    if not isinstance(descriptions, dict) or descriptions.keys() - set(names):
+        raise ExportCallError("invalid_result")
+    for fields in descriptions.values():
+        if not isinstance(fields, dict) or fields.keys() - {"description", "argsSchema", "resultSchema"}:
+            raise ExportCallError("invalid_result")
+        if "description" in fields and not isinstance(fields["description"], str):
+            raise ExportCallError("invalid_result")
+        if any(key in fields and not isinstance(fields[key], (dict, bool)) for key in ("argsSchema", "resultSchema")):
+            raise ExportCallError("invalid_result")
+    return {"queries": names, "descriptions": descriptions}
+
+
+def invoke_dispatcher(
+    script: Any, name: str | None, args_json: str, *, describe: bool = False,
+) -> JSONValue:
+    if describe and name is not None:
+        raise ExportCallError("invalid_args")
     try:
-        reply = script.exports_sync.fcm_query(name, args_json)
+        arguments = (name, args_json, True) if describe else (name, args_json)
+        reply = script.exports_sync.fcm_query(*arguments)
     except Exception as exc:
         raise _binding_error(exc) from exc
 
@@ -97,11 +132,5 @@ def invoke_dispatcher(script: Any, name: str | None, args_json: str) -> JSONValu
     except (ValueError, RecursionError) as exc:
         raise ExportCallError("invalid_result") from exc
     if name is None:
-        if (
-            not isinstance(value, list)
-            or not all(isinstance(item, str) and _QUERY_NAME.fullmatch(item) for item in value)
-            or len(set(value)) != len(value)
-        ):
-            raise ExportCallError("invalid_result")
-        return sorted(value)
+        return _query_descriptions(value) if describe else _discovery_names(value)
     return value

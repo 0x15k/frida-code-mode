@@ -36,10 +36,17 @@ def test_parser_requires_package():
         cli.build_parser().parse_args(["run", "hook.ts"])
 
 
-def test_event_to_dict_roundtrips_json():
-    event = HookEvent(kind=EventKind.HOOK_HIT, hook="h", data={"a": 1}, seq=2, source="s")
+@pytest.mark.parametrize("generation", [None, "host-generation"])
+def test_event_to_dict_roundtrips_json(generation):
+    event = HookEvent(
+        kind=EventKind.HOOK_HIT, hook="h", data={"a": 1}, seq=2, source="s", generation=generation,
+    )
     payload = json.loads(json.dumps(cli._event_to_dict(event)))
     assert payload["kind"] == "hook_hit" and payload["hook"] == "h" and payload["data"] == {"a": 1}
+    if generation is None:
+        assert "generation" not in payload
+    else:
+        assert payload["generation"] == generation
 
 
 def test_cmd_devices_lists_status(monkeypatch, capsys):

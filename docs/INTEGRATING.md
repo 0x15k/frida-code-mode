@@ -21,7 +21,7 @@ Or install directly from this repository as a **Plugin** (bundles `plugin.json`,
 
 Exposed primitives:
 - `use_frida(package, description, code=..., keep_alive=True)` — compiles inline TypeScript via `frida-compile -c`, spawns/attaches, streams bounded events, and returns a `session_id` whose live PID accepts instant hot-reloads with automatic rollback on runtime errors.
-- `call_export(session_id, name?, args?, expected_generation?)` discovers and invokes named queries in a live bundle.
+- `call_export(session_id, name?, args?, expected_generation?, describe?)` discovers and invokes named queries in a live bundle.
 - `drain_session(session_id)` / `close_session(session_id)` / `list_sessions()`
 - `list_devices()` / `ensure_server()`
 - Resource `skill://frida-code-mode/frida-use/SKILL.md`
@@ -45,15 +45,31 @@ const counter = defineHook("counter", (telemetry) => {
 
 runHooks([counter], {
   queries: {
-    readCounter: () => ({ ok: true, value: { count } }),
+    readCounter: {
+      description: "Read the current diagnostic count",
+      argsSchema: { type: "array", maxItems: 0 },
+      resultSchema: {
+        type: "object",
+        properties: { count: { type: "integer" } },
+        required: ["count"],
+        additionalProperties: false,
+      },
+      handler: () => ({ ok: true, value: { count } }),
+    },
   },
 });
 ```
 
 1. Call `use_frida(package="com.example.target", project="./my-hooks", entry="src/counter.ts", keep_alive=True, duration=0.5)` and save the returned `session_id`.
-2. Call `call_export(session_id)`. Omitting `name` discovers the query names and returns the active `generation`.
+2. Call `call_export(session_id, describe=True)`. Omitting `name` discovers the query names and returns the active `generation`. With `describe=True`, the reply also includes a `descriptions` map keyed by query name.
 3. Call `call_export(session_id, name="readCounter", args=[], expected_generation=generation)`. The reply includes `value` and the generation that produced it. Repeat the call after the timer fires to see the updated count.
-4. Call `drain_session(session_id)` to retrieve the attributed `counter` event. Close the session with `close_session(session_id)` when finished.
+4. Call `drain_session(session_id)` to retrieve the attributed `counter` event. Each event from a loaded script carries the generation assigned by the host, so an event can be matched to the script that produced it even after reload or rollback. Close the session when finished.
+
+Functions remain valid registry values. A function-only registry or 0.3 bundle
+can still be queried, and discovery with `describe=True` returns an empty
+`descriptions` map for it. Schema metadata is optional and descriptive.
+Handlers enforce any argument and result constraints beyond the built-in JSON
+shape and size checks.
 
 A replacement or rollback can change the generation even when the PID and
 bundle hash stay the same. On `stale_generation`, rediscover before invoking
@@ -62,9 +78,10 @@ target, the session returns `busy` on the next call until the query settles
 or the script is torn down. A bundle without a query registry returns
 `unsupported_bundle` and can still emit telemetry.
 
-Python callers use `session.call_export(label="primary")` to discover queries
+Python callers use `session.call_export(label="primary", describe=True)` to discover queries and metadata
 and `session.call_export(label="primary", name="readCounter", args=[], expected_generation=result.generation)`
 to invoke one. Both calls return an `ExportResult` with `generation` and `value`.
+For discovery with descriptions, `value` contains `queries` and `descriptions`.
 
 ---
 

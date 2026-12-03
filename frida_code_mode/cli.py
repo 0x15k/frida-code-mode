@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 def _event_to_dict(event: HookEvent) -> dict:
-    return {
+    result = {
         "kind": event.kind.value,
         "hook": event.hook,
         "source": event.source,
@@ -48,6 +48,9 @@ def _event_to_dict(event: HookEvent) -> dict:
         "host_ts": event.host_ts,
         "data": event.data,
     }
+    if event.generation is not None:
+        result["generation"] = event.generation
+    return result
 
 
 def _print_event(event: HookEvent) -> None:

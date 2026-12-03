@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import frida
 import pytest
 
@@ -25,6 +28,37 @@ def test_probe_and_invoke_use_the_sync_frida_api():
     assert invoke_dispatcher(script, None, "[]") == ["readCounter"]
     assert invoke_dispatcher(script, "readCounter", "[1]") == {"count": 1}
     assert script.query_calls == ((None, "[]"), ("readCounter", "[1]"))
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_describe_queries_preserves_legacy_names(legacy):
+    details = {"readCounter": {"description": "Read the counter", "argsSchema": {"type": "array"}}}
+
+    def dispatch(name, args, describe):
+        assert (name, args, describe) == (None, "[]", True)
+        value = ["readCounter"] if legacy else {"queries": ["readCounter"], "descriptions": details}
+        return {"ok": True, "json": json.dumps(value)}
+
+    script = SimpleNamespace(exports_sync=SimpleNamespace(fcm_query=dispatch))
+    assert invoke_dispatcher(script, None, "[]", describe=True) == {
+        "queries": ["readCounter"], "descriptions": {} if legacy else details,
+    }
+
+
+@pytest.mark.parametrize("descriptions", [
+    {"missing": {"description": "Unknown query"}},
+    {"readCounter": {"description": 2}},
+    {"readCounter": {"resultSchema": []}},
+    {"readCounter": {"handler": True}},
+])
+def test_describe_queries_rejects_malformed_metadata(descriptions):
+    value = {"queries": ["readCounter"], "descriptions": descriptions}
+    script = SimpleNamespace(exports_sync=SimpleNamespace(
+        fcm_query=lambda *_: {"ok": True, "json": json.dumps(value)},
+    ))
+    with pytest.raises(ExportCallError, match="invalid JSON") as error:
+        invoke_dispatcher(script, None, "[]", describe=True)
+    assert error.value.code == "invalid_result"
 
 
 @pytest.mark.parametrize(("name", "args", "expected"), [

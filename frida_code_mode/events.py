@@ -57,6 +57,8 @@ class HookEvent:
     #: The script/agent label this event came from, set by the session when more
     #: than one agent is loaded. Independent of `hook` (the in-agent attribution).
     source: str | None = None
+    #: The host-assigned generation of the script that emitted the event.
+    generation: str | None = None
 
     def matches(self, **fields: Any) -> bool:
         """True when every given key=value is present in `data`."""
@@ -68,11 +70,13 @@ def parse_message(
     data: bytes | None = None,
     *,
     source: str | None = None,
+    generation: str | None = None,
 ) -> HookEvent | None:
     """Convert a raw Frida `on_message` callback into a `HookEvent`.
 
     Returns ``None`` for Frida control messages that carry no observation
     (anything that is neither a `send` with a payload nor an `error`).
+    Attribution supplied by the host is independent of the agent payload.
     """
     mtype = message.get("type")
 
@@ -87,6 +91,7 @@ def parse_message(
                 "lineNumber": message.get("lineNumber"),
             },
             source=source,
+            generation=generation,
         )
 
     if mtype != "send":
@@ -96,13 +101,15 @@ def parse_message(
     if not isinstance(payload, dict):
         # A bare `send(42)` or `send("hi")` — still an observation, wrap it.
         return HookEvent(
-            kind=EventKind.RAW, hook=None, data={"value": payload}, source=source
+            kind=EventKind.RAW, hook=None, data={"value": payload}, source=source, generation=generation
         )
 
     envelope = payload.get(FCM_ENVELOPE_KEY)
     if not isinstance(envelope, dict):
         # A dict payload without our envelope: a non-runtime hook. Keep it all.
-        return HookEvent(kind=EventKind.RAW, hook=None, data=dict(payload), source=source)
+        return HookEvent(
+            kind=EventKind.RAW, hook=None, data=dict(payload), source=source, generation=generation
+        )
 
     body = {k: v for k, v in payload.items() if k != FCM_ENVELOPE_KEY}
     try:
@@ -117,4 +124,5 @@ def parse_message(
         agent_ts=(agent_ts / 1000.0 if isinstance(agent_ts, (int, float)) else None),
         seq=envelope.get("seq") if isinstance(envelope.get("seq"), int) else None,
         source=source,
+        generation=generation,
     )

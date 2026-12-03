@@ -394,6 +394,9 @@ test("query registry gates dispatch and leaves telemetry separate", async () => 
     assert.deepEqual(await invoke(null, "[]"), { ok: false, error: "agent_not_ready" });
     env.timers[0]();
     assert.deepEqual(await invoke(null, "[]"), { ok: true, json: '["again","readCounter"]' });
+    // GumJS appends the binary-data argument, which is null for a legacy call.
+    assert.deepEqual(await invoke(null, "[]", null), { ok: true, json: '["again","readCounter"]' });
+    assert.deepEqual(await invoke("readCounter", "[]", null), { ok: true, json: '{"count":0}' });
     assert.deepEqual(await invoke("readCounter", "[]"), { ok: true, json: '{"count":0}' });
     count = 1;
     telemetry!.hit({ count });
@@ -413,6 +416,70 @@ test("legacy runHooks leaves the dispatcher absent", () => {
   try {
     runHooks([]);
     assert.equal("fcmQuery" in env.exports, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("query description is opt-in and snapshots schemas alongside the handler", async () => {
+  const env = installEnv();
+  try {
+    const readCounter = () => ({ ok: true as const, value: { count: 3 } });
+    const resultSchema = {
+      type: "object", properties: { count: { type: "integer" } },
+    };
+    const definition = { handler: readCounter, description: "Read the counter", resultSchema };
+    runHooks([], {
+      queries: {
+        readCounter: definition,
+        constant: { handler: readCounter, argsSchema: { type: "array", maxItems: 0 } },
+        empty: { handler: readCounter },
+        legacy: readCounter,
+      },
+    });
+    definition.description = "Changed";
+    definition.handler = () => ({ ok: true, value: { count: 8 } });
+    resultSchema.properties.count.type = "string";
+    const invoke = env.exports.fcmQuery;
+    assert.deepEqual(await invoke(null, "[]", true), { ok: false, error: "agent_not_ready" });
+    env.timers[0]();
+
+    const discovery = await invoke(null, "[]");
+    assert.deepEqual(JSON.parse(discovery.json), ["constant", "empty", "legacy", "readCounter"]);
+    const described = await invoke(null, "[]", true);
+    assert.deepEqual(JSON.parse(described.json), {
+      queries: ["constant", "empty", "legacy", "readCounter"],
+      descriptions: {
+        constant: { argsSchema: { type: "array", maxItems: 0 } },
+        readCounter: {
+          description: "Read the counter",
+          resultSchema: { type: "object", properties: { count: { type: "integer" } } },
+        },
+      },
+    });
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: true, json: '{"count":3}' });
+    assert.deepEqual(await invoke("readCounter", "[]", true), { ok: false, error: "invalid_args" });
+    assert.deepEqual(await invoke(null, "[1]", true), { ok: false, error: "invalid_args" });
+    assert.deepEqual(await invoke(null, "[]", "true"), { ok: false, error: "invalid_args" });
+  } finally {
+    env.restore();
+  }
+});
+
+test("query descriptions share the JSON wire bounds without limiting legacy discovery", async () => {
+  const env = installEnv();
+  try {
+    runHooks([], {
+      queries: {
+        large: { handler: () => ({ ok: true, value: false }), description: "x".repeat(65536) },
+      },
+    });
+    env.timers[0]();
+    assert.deepEqual(await env.exports.fcmQuery(null, "[]"), { ok: true, json: '["large"]' });
+    assert.deepEqual(
+      await env.exports.fcmQuery(null, "[]", true),
+      { ok: false, error: "result_too_large" },
+    );
   } finally {
     env.restore();
   }

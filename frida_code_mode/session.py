@@ -288,8 +288,9 @@ class CodeModeSession:
         *, sha256: str | None = None,
     ) -> _LoadedScript:
         script = self._session.create_script(source)
+        generation = uuid4().hex
         ready = threading.Event()
-        script.on("message", self._make_on_message(label, startup, ready=ready))
+        script.on("message", self._make_on_message(label, generation, startup, ready=ready))
         try:
             script.load()
         except Exception:
@@ -303,7 +304,7 @@ class CodeModeSession:
         except Exception:
             # A non-runtime agent may not listen for fcm:config; harmless.
             pass
-        return _LoadedScript(label, script, source, config, uuid4().hex, sha256, ready)
+        return _LoadedScript(label, script, source, config, generation, sha256, ready)
 
     def _as_compiled(
         self, agent: CompiledAgent | Path | str
@@ -313,11 +314,11 @@ class CodeModeSession:
         return None, str(agent)
 
     def _make_on_message(
-        self, label: str, startup: _StartupCheck | None = None,
+        self, label: str, generation: str, startup: _StartupCheck | None = None,
         *, ready: threading.Event | None = None,
     ) -> Callable[[dict[str, Any], bytes | None], None]:
         def on_message(message: dict[str, Any], data: bytes | None) -> None:
-            event = parse_message(message, data, source=label)
+            event = parse_message(message, data, source=label, generation=generation)
             if event is None:
                 return
             if ready is not None and event.kind == EventKind.AGENT_READY and event.hook is None:
@@ -355,6 +356,7 @@ class CodeModeSession:
         name: str | None = None,
         args: list[object] | None = None,
         expected_generation: str | None = None,
+        describe: bool = False,
     ) -> ExportResult:
         """Discover a committed script's queries or invoke one for a pinned generation."""
         if not self._lock.acquire(blocking=False):
@@ -370,7 +372,7 @@ class CodeModeSession:
             generation = loaded.generation
             if self._pending_export is not None:
                 raise ExportCallError("busy", generation=generation)
-            if (name is None) != (expected_generation is None):
+            if (name is None) != (expected_generation is None) or (describe and name is not None):
                 raise ExportCallError("invalid_args", generation=generation)
             if expected_generation is not None and expected_generation != generation:
                 raise ExportCallError("stale_generation", generation=generation)
@@ -388,7 +390,7 @@ class CodeModeSession:
         deadline = time.monotonic() + _QUERY_TIMEOUT_SECONDS
         try:
             Thread(
-                target=self._run_export, args=(pending, name, arguments, deadline), daemon=True,
+                target=self._run_export, args=(pending, name, arguments, deadline, describe), daemon=True,
             ).start()
         except RuntimeError as exc:
             error = ExportCallError("handler_error", generation=generation)
@@ -412,6 +414,7 @@ class CodeModeSession:
 
     def _run_export(
         self, pending: _PendingExport, name: str | None, arguments: str, deadline: float,
+        describe: bool,
     ) -> None:
         loaded = pending.loaded
         generation = loaded.generation
@@ -437,7 +440,7 @@ class CodeModeSession:
                 if not loaded.ready.is_set():
                     raise ExportCallError("agent_not_ready")
 
-            value = invoke_dispatcher(loaded.script, name, arguments)
+            value = invoke_dispatcher(loaded.script, name, arguments, describe=describe)
             outcome: ExportResult | ExportCallError = ExportResult(generation, value)
         except ExportCallError as exc:
             outcome = ExportCallError(exc.code, generation=generation)

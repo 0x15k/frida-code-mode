@@ -139,6 +139,39 @@ def test_active_revision_follows_committed_script(tmp_path, monkeypatch):
     assert restored.posts[-1] == {"type": "fcm:config", "payload": {"config": {"counter": 2}}}
 
 
+def test_events_keep_their_script_generation_across_reload_and_rollback(tmp_path, monkeypatch):
+    generations = [UUID(int=i).hex for i in range(1, 5)]
+    monkeypatch.setattr(session_module, "uuid4", iter(UUID(hex=g) for g in generations).__next__)
+    original = FakeScript("original", emissions=[_READY])
+    replacement = FakeScript("replacement", emissions=[{"type": "send", "payload": {"count": 1}}])
+    rejected = FakeScript("rejected", emissions=[{"type": "error", "description": "Fixture error"}])
+    restored = FakeScript("restored", emissions=[_READY])
+    device = FakeDevice(scripts=[original, replacement, rejected, restored])
+    with CodeModeSession(device, _spawn_target()).open() as session:
+        agent = _agent_file(tmp_path)
+        session.load(agent, label=_COUNTER_LABEL)
+        session.reload(agent, label=_COUNTER_LABEL)
+        active, _ = session.active_revision(label=_COUNTER_LABEL)
+        assert active == generations[1]
+        assert original._handler is not None
+        original._handler({"type": "send", "payload": "late observation"}, None)
+
+        with pytest.raises(AgentReloadError):
+            session.reload(agent, label=_COUNTER_LABEL, verify_startup=_reject_startup)
+        active, _ = session.active_revision(label=_COUNTER_LABEL)
+        assert active == generations[3]
+        observations = session.drain()
+
+    assert [(event.kind, event.generation) for event in observations] == [
+        (EventKind.AGENT_READY, generations[0]),
+        (EventKind.RAW, generations[1]),
+        (EventKind.RAW, generations[0]),
+        (EventKind.FRIDA_ERROR, generations[2]),
+        (EventKind.AGENT_READY, generations[3]),
+    ]
+    assert {event.source for event in observations} == {_COUNTER_LABEL}
+
+
 def test_revision_survives_failed_unload_but_clears_after_failed_rollback(tmp_path, monkeypatch):
     first, candidate, restored = (FakeScript(name) for name in ("initial", "candidate", "restored"))
     session = CodeModeSession(FakeDevice(scripts=[first, candidate, restored]), _spawn_target()).open()

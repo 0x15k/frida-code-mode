@@ -7,17 +7,21 @@ def test_fcm_hook_hit_is_attributed():
     msg = {
         "type": "send",
         "payload": {
-            "_fcm": {"v": 1, "kind": "hook_hit", "hook": "native-open", "seq": 3, "ts": 1700000000000},
+            "_fcm": {
+                "v": 1, "kind": "hook_hit", "hook": "native-open", "seq": 3,
+                "ts": 1700000000000, "generation": "untrusted",
+            },
             "api": "libc.open",
             "path": "/system/lib/libc.so",
         },
     }
-    event = parse_message(msg, source="agent0")
+    event = parse_message(msg, source="agent0", generation="host-generation")
     assert event is not None
     assert event.kind == EventKind.HOOK_HIT
     assert event.hook == "native-open"
     assert event.seq == 3
     assert event.source == "agent0"
+    assert event.generation == "host-generation"
     assert event.agent_ts == 1700000000.0  # ms -> s
     # the reserved envelope key is stripped from the exposed data
     assert "_fcm" not in event.data
@@ -40,6 +44,7 @@ def test_raw_send_without_envelope_is_captured():
     assert event.kind == EventKind.RAW
     assert event.hook is None
     assert event.data == {"foo": "bar"}
+    assert event.generation is None
 
 
 def test_bare_scalar_send_is_wrapped():
