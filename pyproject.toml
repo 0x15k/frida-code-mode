@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Write TypeScript Frida instrumentation, compile with frida-compile, run on device, and stream attributable send() telemetry. Generic CLI + library."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "0x15k" }]
 keywords = ["frida", "instrumentation", "mobile", "android", "ios", "security", "dast"]
 dependencies = [
@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.0.0"]
+# FastMCP's v1 API is incompatible with MCP 2, and older v1 releases use Pydantic internals.
+mcp = ["mcp>=1.23.0,<2"]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
