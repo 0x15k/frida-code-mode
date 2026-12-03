@@ -18,6 +18,7 @@ interface FridaEnv {
   sent: Array<Record<string, unknown>>;
   recvHandlers: Record<string, (message: unknown) => void>;
   timers: Array<() => void>;
+  exports: typeof rpc.exports;
   restore: () => void;
 }
 
@@ -27,7 +28,9 @@ function installEnv(): FridaEnv {
   const recvHandlers: Record<string, (message: unknown) => void> = {};
   const timers: Array<() => void> = [];
   const g = globalThis as Record<string, unknown>;
-  const orig = { send: g.send, recv: g.recv, setTimeout: g.setTimeout };
+  const orig = { send: g.send, recv: g.recv, setTimeout: g.setTimeout, rpc: g.rpc };
+  const rpcStub = { exports: {} as typeof rpc.exports };
+  g.rpc = rpcStub;
 
   g.send = (message: Record<string, unknown>) => sent.push(message);
   g.recv = (type: string, cb: (message: unknown) => void) => {
@@ -43,7 +46,9 @@ function installEnv(): FridaEnv {
     sent,
     recvHandlers,
     timers,
+    get exports() { return rpcStub.exports; },
     restore: () => {
+      g.rpc = orig.rpc;
       g.send = orig.send;
       g.recv = orig.recv;
       g.setTimeout = orig.setTimeout;
@@ -372,6 +377,93 @@ test("start() is idempotent across config and the timer fallback", () => {
     const readies = kindsOf(env).filter((k) => k === "agent_ready");
     assert.equal(installs.length, 1);
     assert.equal(readies.length, 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test("query registry gates dispatch and leaves telemetry separate", async () => {
+  const env = installEnv();
+  try {
+    let count = 0;
+    let telemetry: Telemetry | undefined;
+    const hook = defineHook("counter", (t) => { telemetry = t; });
+    const readCounter = () => ({ ok: true as const, value: { count } });
+    runHooks([hook], { queries: { readCounter, again: readCounter } });
+    const invoke = env.exports.fcmQuery;
+    assert.deepEqual(await invoke(null, "[]"), { ok: false, error: "agent_not_ready" });
+    env.timers[0]();
+    assert.deepEqual(await invoke(null, "[]"), { ok: true, json: '["again","readCounter"]' });
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: true, json: '{"count":0}' });
+    count = 1;
+    telemetry!.hit({ count });
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: true, json: '{"count":1}' });
+    assert.deepEqual(await invoke("missing", "[]"), { ok: false, error: "unknown_query" });
+    assert.deepEqual(await invoke("constructor", "[]"), { ok: false, error: "unknown_query" });
+    assert.deepEqual(await invoke("readCounter", "{}"), { ok: false, error: "invalid_args" });
+    assert.deepEqual(kindsOf(env), ["agent_ready", "hook_hit"]);
+    assert.equal(envelopeOf(env.sent[1]).hook, "counter");
+  } finally {
+    env.restore();
+  }
+});
+
+test("legacy runHooks leaves the dispatcher absent", () => {
+  const env = installEnv();
+  try {
+    runHooks([]);
+    assert.equal("fcmQuery" in env.exports, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test("query results are validated before the RPC dispatcher returns", async () => {
+  const env = installEnv();
+  try {
+    let read: () => unknown = () => Promise.reject(new Error("fixture failure"));
+    runHooks([], { queries: { readCounter: async () => ({ ok: true, value: await read() }) } });
+    env.timers[0]();
+    const invoke = env.exports.fcmQuery;
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: false, error: "handler_error" });
+    read = () => ({ count: undefined });
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: false, error: "invalid_result" });
+    read = () => "x".repeat(65534);
+    assert.equal(JSON.parse((await invoke("readCounter", "[]")).json).length, 65534);
+    read = () => String.fromCodePoint(233).repeat(32768);
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: false, error: "result_too_large" });
+  } finally {
+    env.restore();
+  }
+});
+
+test("agent_ready precedes async hook completion and sibling rejection", async () => {
+  const env = installEnv();
+  try {
+    let finish: () => void = () => {};
+    let fail: (error: Error) => void = () => {};
+    let ready = false;
+    const counter = new Promise<void>((resolve) => { finish = resolve; });
+    const sibling = new Promise<void>((_, reject) => { fail = reject; });
+    runHooks([
+      defineHook("counter", async () => { await counter; ready = true; }),
+      defineHook("sibling", () => sibling),
+    ], {
+      queries: {
+        readCounter: () => ready
+          ? { ok: true, value: { count: 0 } }
+          : { ok: false, error: "query_not_ready" },
+      },
+    });
+    const invoke = env.exports.fcmQuery;
+    env.timers[0]();
+    assert.deepEqual(kindsOf(env), ["agent_ready"]);
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: false, error: "query_not_ready" });
+    finish();
+    fail(new Error("fixture failure"));
+    await Promise.allSettled([counter, sibling]);
+    assert.deepEqual(kindsOf(env), ["agent_ready", "hook_error"]);
+    assert.deepEqual(await invoke("readCounter", "[]"), { ok: true, json: '{"count":0}' });
   } finally {
     env.restore();
   }

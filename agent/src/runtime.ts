@@ -158,7 +158,107 @@ function swiftIsLive(swift: { available?: boolean } | undefined): boolean {
   return !!swift && swift.available === true;
 }
 
+export type QueryReply =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: "query_not_ready" | "invalid_args" };
+
+export type QueryHandler = (args: readonly unknown[]) => QueryReply | Promise<QueryReply>;
+
+type QueryWireError =
+  | "agent_not_ready" | "query_not_ready" | "unknown_query" | "invalid_args"
+  | "invalid_result" | "result_too_large" | "handler_error";
+
+type QueryWireReply = { ok: true; json: string } | { ok: false; error: QueryWireError };
+
+const QUERY_NAME = /^[a-z][A-Za-z0-9_]{0,63}$/;
+const MAX_QUERY_ARGS_BYTES = 8192;
+const MAX_QUERY_RESULT_BYTES = 65536;
+
+function utf8Size(value: string): number {
+  // Each percent-encoded byte occupies three ASCII characters.
+  return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, "_").length;
+}
+
+function isJsonValue(value: unknown, ancestors: readonly object[] = []): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object" || ancestors.includes(value)) return false;
+
+  const parents = [...ancestors, value];
+  const keys = Reflect.ownKeys(value);
+  const isArray = Array.isArray(value);
+  if (isArray) {
+    if (Object.getPrototypeOf(value) !== Array.prototype || keys.length !== value.length + 1) {
+      return false;
+    }
+  } else if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return false;
+  }
+
+  return keys.every((key, index) => {
+    if (isArray && key === "length") return true;
+    if (typeof key !== "string" || (isArray && key !== String(index))) return false;
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    return !!property?.enumerable && "value" in property && isJsonValue(property.value, parents);
+  });
+}
+
+function encodeQueryResult(value: unknown): QueryWireReply {
+  try {
+    if (!isJsonValue(value)) return { ok: false, error: "invalid_result" };
+    const json = JSON.stringify(value);
+    return utf8Size(json) <= MAX_QUERY_RESULT_BYTES
+      ? { ok: true, json }
+      : { ok: false, error: "result_too_large" };
+  } catch {
+    return { ok: false, error: "invalid_result" };
+  }
+}
+
+function registerQueries(queries: Readonly<Record<string, QueryHandler>>, ready: () => boolean): void {
+  const handlers = new Map(Object.entries(queries));
+  const names = [...handlers.keys()].sort();
+  if (names.some((name) => !QUERY_NAME.test(name))) {
+    throw new TypeError("Invalid query registration name.");
+  }
+
+  async function fcmQuery(name: string | null, argsJson: string): Promise<QueryWireReply> {
+    if (!ready()) return { ok: false, error: "agent_not_ready" };
+
+    let args: unknown;
+    try {
+      if (typeof argsJson !== "string" || utf8Size(argsJson) > MAX_QUERY_ARGS_BYTES) {
+        return { ok: false, error: "invalid_args" };
+      }
+      args = JSON.parse(argsJson);
+    } catch {
+      return { ok: false, error: "invalid_args" };
+    }
+    if (!Array.isArray(args) || !isJsonValue(args)) return { ok: false, error: "invalid_args" };
+    if (name === null) {
+      return args.length === 0 ? encodeQueryResult(names) : { ok: false, error: "invalid_args" };
+    }
+
+    const handler = handlers.get(name);
+    if (!handler) return { ok: false, error: "unknown_query" };
+    try {
+      const reply = await handler(args);
+      if (reply?.ok === true) return encodeQueryResult(reply.value);
+      if (reply?.ok === false && (reply.error === "query_not_ready" || reply.error === "invalid_args")) {
+        return { ok: false, error: reply.error };
+      }
+      return { ok: false, error: "invalid_result" };
+    } catch {
+      return { ok: false, error: "handler_error" };
+    }
+  }
+
+  rpc.exports = { ...rpc.exports, fcmQuery };
+}
+
 export interface RunOptions {
+  /** Optional observational queries served by this bundle after runtime startup. */
+  queries?: Readonly<Record<string, QueryHandler>>;
   /**
    * The imported Java bridge module (`import Java from "frida-java-bridge"`),
    * or undefined on non-Android targets. When provided and live, hooks run
@@ -206,6 +306,9 @@ export interface RunOptions {
  * the same process when either uses a language bridge.
  */
 export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
+  let ready = false;
+  if (options.queries !== undefined) registerQueries(options.queries, () => ready);
+
   const earlyHooks = hooks.filter((h) => h.early);
   const deferredHooks = hooks.filter((h) => !h.early);
 
@@ -245,6 +348,7 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
       early: earlyHooks.map((h) => h.id),
       ...(options.swift !== undefined ? { swift: swiftIsLive(options.swift) } : {}),
     });
+    ready = true;
   };
 
   // Early hooks install NOW, synchronously, while a spawned target is still
