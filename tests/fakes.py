@@ -30,13 +30,47 @@ from typing import Any
 
 
 class FakeScript:
-    def __init__(self, source: str, emissions: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        source: str,
+        emissions: list[dict[str, Any]] | None = None,
+        *,
+        query_dispatcher: Callable[[str | None, str], object] | None = None,
+    ) -> None:
+        self._query_dispatcher = query_dispatcher
+        self._export_list_calls: tuple[None, ...] = ()
+        self._query_calls: tuple[tuple[str | None, str], ...] = ()
         self.source = source
         self._emissions = emissions or []
         self._handler: Callable[[dict, Any], None] | None = None
         self.posts: list[dict] = []
         self.loaded = False
         self.unloaded = False
+
+    @property
+    def is_destroyed(self) -> bool:
+        return self.unloaded
+
+    @property
+    def export_list_calls(self) -> tuple[None, ...]:
+        return self._export_list_calls
+
+    @property
+    def query_calls(self) -> tuple[tuple[str | None, str], ...]:
+        return self._query_calls
+
+    def list_exports_sync(self) -> list[str]:
+        self._export_list_calls = (*self._export_list_calls, None)
+        return ["fcmQuery"] if self._query_dispatcher is not None else []
+
+    @property
+    def exports_sync(self) -> FakeScript:
+        return self
+
+    def fcm_query(self, name: str | None, args_json: str) -> object:
+        self._query_calls = (*self._query_calls, (name, args_json))
+        assert self._query_dispatcher is not None
+        return self._query_dispatcher(name, args_json)
 
     def on(self, event: str, handler: Callable[[dict, Any], None]) -> None:
         if event == "message":

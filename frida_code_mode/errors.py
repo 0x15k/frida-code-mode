@@ -56,6 +56,32 @@ class SessionError(FridaCodeModeError):
     """A hook agent failed to load, or the target failed to spawn/attach."""
 
 
+class ExportCallError(SessionError):
+    """A machine-readable failure to discover or invoke a live query."""
+
+    _MESSAGES = {
+        "agent_not_ready": "The agent is not ready to handle queries.",
+        "busy": "The session is busy with a reload or another query.",
+        "handler_error": "The query handler or RPC binding failed.",
+        "invalid_args": "The query arguments are invalid or exceed the size limit.",
+        "invalid_result": "The query returned an invalid JSON result.",
+        "no_active_script": "No unambiguous active script matches the requested label.",
+        "query_not_ready": "The query's own readiness condition has not been met.",
+        "result_too_large": "The query result exceeds the size limit.",
+        "session_closed": "The session is closed.",
+        "stale_generation": "The active script generation changed. Discover queries again.",
+        "target_lost": "The script or target was lost during the query.",
+        "timeout": "The query did not respond before the deadline.",
+        "unknown_query": "The query is not registered in this script.",
+        "unsupported_bundle": "The active bundle does not support queries.",
+    }
+
+    def __init__(self, code: str, *, generation: str | None = None) -> None:
+        super().__init__(self._MESSAGES[code])
+        self.code = code
+        self.generation = generation
+
+
 class TargetNotFoundError(SessionError):
     """No process matched the requested package/bundle identifier."""
 
