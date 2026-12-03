@@ -6,7 +6,9 @@ importing the optional ``mcp`` extra, so they run in the base dev environment.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+import inspect
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -406,7 +408,7 @@ def _start_counter(ctrl, entry):
     )
 
 
-def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkeypatch):
+def _record_mcp_tools(monkeypatch, ctrl):
     tools = {}
 
     class RecordingFastMCP:
@@ -425,19 +427,28 @@ def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkey
     module = ModuleType("mcp.server.fastmcp")
     module.FastMCP = RecordingFastMCP
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", module)
+    build_server(ctrl)
+    return tools
 
+
+async def _invoke_mcp_tool(tool, *args, **kwargs):
+    result = tool(*args, **kwargs)
+    return json.loads(await result if inspect.isawaitable(result) else result)
+
+
+def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkeypatch):
     script = FakeScript("counter", emissions=[_COUNTER_READY], query_dispatcher=_counter_dispatch)
     ctrl = _counter_controller(tmp_path, script)
     started = _start_counter(ctrl, _counter_entry(tmp_path, "first"))
     g1, sid = started["generation"], started["session_id"]
     assert started["pid"] == 7777 and g1
     assert ctrl.list_sessions()[0]["generation"] == g1
-    build_server(ctrl)
-    assert json.loads(tools["call_export"](sid)) == {
+    tools = _record_mcp_tools(monkeypatch, ctrl)
+    assert asyncio.run(_invoke_mcp_tool(tools["call_export"], sid)) == {
         "ok": True, "session_id": sid, "generation": g1, "queries": ["readCounter"],
     }
     script._handler(_COUNTER_HIT, None)
-    assert json.loads(tools["call_export"](sid, "readCounter", [], g1)) == {
+    assert asyncio.run(_invoke_mcp_tool(tools["call_export"], sid, "readCounter", [], g1)) == {
         "ok": True, "session_id": sid, "generation": g1, "value": {"count": 1},
     }
     drained = ctrl.drain_session(sid, duration=0.02)
@@ -447,6 +458,40 @@ def test_call_export_tool_routes_full_entry_and_keeps_telemetry(tmp_path, monkey
         "ok": False, "session_id": sid, "generation": None,
         "error_code": "unknown_session", "error": "Unknown or closed session.",
     }
+
+
+def test_mcp_close_session_can_interrupt_a_pending_export(tmp_path, monkeypatch):
+    async def verify():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = Event()
+
+        def dispatch(name, args):
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(1)
+            return _counter_dispatch(name, args)
+
+        script = FakeScript("counter", emissions=[_COUNTER_READY], query_dispatcher=dispatch)
+        ctrl = _counter_controller(tmp_path, script)
+        started = _start_counter(ctrl, _counter_entry(tmp_path, "pending"))
+        generation, sid = started["generation"], started["session_id"]
+        tools = _record_mcp_tools(monkeypatch, ctrl)
+        pending = asyncio.create_task(
+            _invoke_mcp_tool(tools["call_export"], sid, "readCounter", [], generation)
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert not pending.done(), "The RPC call blocked the MCP event loop"
+            assert (await _invoke_mcp_tool(tools["close_session"], sid))["ok"]
+            response = await asyncio.wait_for(pending, timeout=1)
+            assert response["error_code"] == "target_lost"
+            assert response["generation"] == generation
+        finally:
+            release.set()
+            await pending
+            ctrl.close_session(sid)
+
+    asyncio.run(verify())
 
 
 def test_mcp_generation_survives_compile_failure_and_changes_on_rollback(tmp_path):

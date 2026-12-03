@@ -19,6 +19,7 @@ lazy so the core library has no MCP dependency.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import uuid
@@ -734,17 +735,18 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         )
 
     @server.tool()
-    def call_export(
+    async def call_export(
         session_id: str,
         name: str | None = None,
         args: list[object] | None = None,
         expected_generation: str | None = None,
     ) -> str:
         """Discover live queries by omitting name, or invoke one for the discovered generation."""
-        return json.dumps(
-            ctrl.call_export(session_id, name=name, args=args, expected_generation=expected_generation),
-            allow_nan=False,
+        # Keep close_session and other requests responsive while Frida is waiting.
+        result = await asyncio.to_thread(
+            ctrl.call_export, session_id, name=name, args=args, expected_generation=expected_generation,
         )
+        return json.dumps(result, allow_nan=False)
 
     @server.tool()
     def drain_session(session_id: str, duration: float = 2.0, max_events: int = 200) -> str:
