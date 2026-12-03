@@ -649,7 +649,7 @@ def _resolve_workspace() -> Path:
     repo_agent = Path(__file__).resolve().parent.parent / "agent"
     if (repo_agent / "package.json").exists():
         return ensure_managed_workspace(repo_agent_dir=repo_agent)
-    return ensure_managed_workspace(repo_agent_dir=None)
+    return ensure_managed_workspace(repo_agent_dir=None)  # pragma: no cover - installed-wheel layout
 
 
 def build_server(controller: McpController | None = None) -> Any:  # pragma: no cover

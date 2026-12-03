@@ -18,13 +18,23 @@ from types import ModuleType
 
 import pytest
 
+import frida_code_mode.mcp as mcp_module
 from frida_code_mode.android.adb import AdbDevice
 from frida_code_mode.android.server import FridaServerStatus
 from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import TransportKind
 from frida_code_mode.errors import CompilationError, FridaServerError
 from frida_code_mode.events import EventKind, HookEvent
-from frida_code_mode.mcp import McpController, _run_config, build_server, load_frida_use_skill
+from frida_code_mode.mcp import (
+    McpController,
+    _default_adb_factory,
+    _default_list_devices,
+    _default_server_manager_factory,
+    _resolve_workspace,
+    _run_config,
+    build_server,
+    load_frida_use_skill,
+)
 from frida_code_mode.runner import RunResult
 from frida_code_mode.session import CodeModeSession, SessionStats
 from frida_code_mode.transport.base import TransportState, TransportStatus
@@ -576,3 +586,112 @@ def test_mcp_generation_survives_compile_failure_and_changes_on_rollback(tmp_pat
             release.set()
         assert query.result(timeout=1)["ok"] is True
     assert ctrl.close_session(sid)["ok"] is True
+
+
+# -- mcp: factories, workspace resolution, and controller failure paths -----
+
+
+def test_load_frida_use_skill_falls_back_when_bundled_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_module, "_BUNDLED_SKILL_PATH", tmp_path / "absent" / "frida_use.md")
+    assert isinstance(load_frida_use_skill(), str)
+
+
+def test_default_android_factories_build_helpers():
+    from frida_code_mode.android import AdbClient, FridaServerManager
+
+    adb = _default_adb_factory(None)
+    assert isinstance(adb, AdbClient)
+    assert isinstance(_default_server_manager_factory(adb), FridaServerManager)
+
+
+def test_default_list_devices_delegates(monkeypatch):
+    import frida_code_mode.android as android_mod
+
+    monkeypatch.setattr(android_mod, "list_devices", lambda: ["sentinel"])
+    assert _default_list_devices() == ["sentinel"]
+
+
+def test_resolve_workspace_prefers_repo_agent_when_present(monkeypatch):
+    captured: dict = {}
+
+    def fake_ensure(repo_agent_dir=None):
+        captured["dir"] = repo_agent_dir
+        return Path("/ws")
+
+    monkeypatch.setattr(mcp_module, "ensure_managed_workspace", fake_ensure)
+    assert _resolve_workspace() == Path("/ws")
+    assert captured["dir"] is not None
+
+
+def test_use_frida_oneshot_with_prebuilt_js_entry(tmp_path):
+    (tmp_path / "prebuilt.js").write_text("// already compiled", encoding="utf-8")
+
+    class _FakeRunner:
+        def __init__(self) -> None:
+            self.ran_with = None
+
+        def run(self, config, agent):
+            self.ran_with = agent
+            return RunResult(
+                package=config.target.package, agent_sha256=None, events=[], stats=SessionStats()
+            )
+
+    runner = _FakeRunner()
+    ctrl = McpController(
+        workspace_fn=lambda: tmp_path,
+        compiler_factory=lambda p: _FakeCompiler(p),
+        runner_factory=lambda proj: runner,
+    )
+    res = ctrl.use_frida(package=_TARGET, description="prebuilt", entry="prebuilt.js", duration=0.02)
+    assert res["ok"] is True
+    assert runner.ran_with == tmp_path / "prebuilt.js"
+
+
+def test_start_managed_unexpected_error_cleans_up_and_reraises(tmp_path):
+    class _ExplodingSession:
+        def open(self):
+            raise RuntimeError("attach exploded")
+
+        def close(self):
+            pass
+
+    transport = _FakeTransport(FakeDevice(scripts=[FakeScript("//s")]))
+    ctrl = McpController(
+        workspace_fn=lambda: tmp_path,
+        compiler_factory=lambda p: _FakeCompiler(p),
+        transport_factory=lambda cfg: transport,
+        session_factory=lambda *a, **k: _ExplodingSession(),
+    )
+    with pytest.raises(RuntimeError, match="attach exploded"):
+        ctrl.use_frida(
+            package=_TARGET, description="boom", code="x", keep_alive=True,
+            ensure_server=False, duration=0.02,
+        )
+    assert transport.stopped is True
+
+
+def test_drain_unknown_session_is_error(tmp_path):
+    ctrl = McpController(workspace_fn=lambda: tmp_path, compiler_factory=lambda p: _FakeCompiler(p))
+    res = ctrl.drain_session("ghost")
+    assert res["ok"] is False and "Unknown session_id" in res["error"]
+
+
+def test_close_session_swallows_kill_error(tmp_path):
+    class _KillBoom(FakeDevice):
+        def kill(self, pid):
+            raise RuntimeError("kill failed")
+
+    device = _KillBoom(scripts=[FakeScript("//s", emissions=[])], spawn_pid=9999)
+    transport = _FakeTransport(device)
+    ctrl = McpController(
+        workspace_fn=lambda: tmp_path,
+        compiler_factory=lambda p: _FakeCompiler(p),
+        transport_factory=lambda cfg: transport,
+        session_factory=CodeModeSession,
+    )
+    started = ctrl.use_frida(
+        package=_TARGET, description="start", code="t.hit({});", keep_alive=True,
+        ensure_server=False, duration=0.02,
+    )
+    closed = ctrl.close_session(started["session_id"], kill_process=True)
+    assert closed["ok"] is True and closed["killed"] is True
