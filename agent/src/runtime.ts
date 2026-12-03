@@ -71,7 +71,11 @@ function emit(kind: FcmKind, hook: string | null, payload: Record<string, unknow
  * goes through here, so every event is attributed and sequenced automatically.
  */
 export class Telemetry {
-  constructor(public readonly hook: string) {}
+  readonly hook: string;
+
+  constructor(hook: string) {
+    this.hook = hook;
+  }
 
   /** The hook attached successfully and is now observing. */
   installed(detail: Record<string, unknown> = {}): void {

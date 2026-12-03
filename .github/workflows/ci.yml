@@ -42,7 +42,7 @@ jobs:
           "$RUNNER_TEMP/frida-wheel/bin/python" -I tests/check_installed_wheel.py
 
   agent:
-    name: Agent (typecheck + build)
+    name: Agent (typecheck + test + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,10 +51,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # Node >= 23.6 runs the TypeScript test suite directly via native
+          # type stripping (`node --test`), with no transpile step.
+          node-version: "24"
       - name: Install agent dependencies
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Test
+        run: npm test
       - name: Build agent bundle
         run: npm run build

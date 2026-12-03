@@ -1,0 +1,292 @@
+/**
+ * Unit tests for the frida-code-mode agent runtime.
+ *
+ * The runtime relies on Frida's ambient globals (`send`, `recv`, `setTimeout`),
+ * so each test installs lightweight stubs that capture what the runtime emits
+ * and let the test drive the deferred-install timing deterministically. No
+ * device or Frida process is involved.
+ *
+ * Run with: node --test  (Node >= 23 strips the TypeScript types natively).
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { Telemetry, defineHook, runHooks, FCM_PROTOCOL_VERSION } from "../src/runtime.ts";
+
+interface FridaEnv {
+  sent: Array<Record<string, unknown>>;
+  recvHandlers: Record<string, (message: unknown) => void>;
+  timers: Array<() => void>;
+  restore: () => void;
+}
+
+/** Install capturing stubs for the Frida globals the runtime uses. */
+function installEnv(): FridaEnv {
+  const sent: Array<Record<string, unknown>> = [];
+  const recvHandlers: Record<string, (message: unknown) => void> = {};
+  const timers: Array<() => void> = [];
+  const g = globalThis as Record<string, unknown>;
+  const orig = { send: g.send, recv: g.recv, setTimeout: g.setTimeout };
+
+  g.send = (message: Record<string, unknown>) => sent.push(message);
+  g.recv = (type: string, cb: (message: unknown) => void) => {
+    recvHandlers[type] = cb;
+    return {};
+  };
+  g.setTimeout = (cb: () => void) => {
+    timers.push(cb);
+    return 0;
+  };
+
+  return {
+    sent,
+    recvHandlers,
+    timers,
+    restore: () => {
+      g.send = orig.send;
+      g.recv = orig.recv;
+      g.setTimeout = orig.setTimeout;
+    },
+  };
+}
+
+function envelopeOf(message: Record<string, unknown>): Record<string, unknown> {
+  return message._fcm as Record<string, unknown>;
+}
+
+function kindsOf(env: FridaEnv): string[] {
+  return env.sent.map((m) => envelopeOf(m).kind as string);
+}
+
+test("emit wraps every payload in an _fcm envelope with a monotonic seq", () => {
+  const env = installEnv();
+  try {
+    const t = new Telemetry("libc-open");
+    t.hit({ api: "open" });
+    t.hit({ api: "close" });
+
+    assert.equal(env.sent.length, 2);
+    const first = envelopeOf(env.sent[0]);
+    assert.equal(first.v, FCM_PROTOCOL_VERSION);
+    assert.equal(first.kind, "hook_hit");
+    assert.equal(first.hook, "libc-open");
+    assert.equal(env.sent[0].api, "open");
+    assert.equal(typeof first.seq, "number");
+    assert.equal(typeof first.ts, "number");
+    // Monotonic: the second event's seq is strictly greater than the first's.
+    assert.ok((envelopeOf(env.sent[1]).seq as number) > (first.seq as number));
+  } finally {
+    env.restore();
+  }
+});
+
+test("each Telemetry method maps to its envelope kind", () => {
+  const env = installEnv();
+  try {
+    const t = new Telemetry("h");
+    t.installed();
+    t.hit();
+    t.error("boom", { detail: 1 });
+    t.log("note");
+    t.custom({ probe: "x" });
+
+    assert.deepEqual(kindsOf(env), [
+      "hook_installed",
+      "hook_hit",
+      "hook_error",
+      "log",
+      "custom",
+    ]);
+    // error carries its message in the payload body.
+    const errMsg = env.sent[2];
+    assert.equal(errMsg.message, "boom");
+    assert.equal(errMsg.detail, 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test("the reserved _fcm key cannot be spoofed by hook payload data", () => {
+  const env = installEnv();
+  try {
+    new Telemetry("h").custom({ _fcm: "attacker-controlled", real: true });
+    const envelope = envelopeOf(env.sent[0]);
+    assert.equal(typeof envelope, "object");
+    assert.equal(envelope.kind, "custom");
+    assert.equal(env.sent[0].real, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test("defineHook carries the early flag only when requested", () => {
+  const early = defineHook("a", () => {}, { early: true });
+  const normal = defineHook("b", () => {});
+  assert.equal(early.early, true);
+  assert.equal(normal.early, undefined);
+});
+
+test("early hooks install synchronously, before any config or timer fires", () => {
+  const env = installEnv();
+  try {
+    const early = defineHook("early", (t) => t.installed(), { early: true });
+    const deferred = defineHook("deferred", (t) => t.installed());
+
+    runHooks([early, deferred]);
+
+    // Right after the call — no timer fired, no config posted — only the early
+    // hook has installed, and there is no agent_ready yet.
+    assert.deepEqual(kindsOf(env), ["hook_installed"]);
+    assert.equal(envelopeOf(env.sent[0]).hook, "early");
+  } finally {
+    env.restore();
+  }
+});
+
+test("deferred hooks install on start and agent_ready reports both sets", () => {
+  const env = installEnv();
+  try {
+    const early = defineHook("early", (t) => t.installed(), { early: true });
+    const deferred = defineHook("deferred", (t) => t.installed());
+
+    runHooks([early, deferred]);
+    env.timers.forEach((fire) => fire()); // the setTimeout fallback → start()
+
+    assert.deepEqual(kindsOf(env), ["hook_installed", "hook_installed", "agent_ready"]);
+    const ready = env.sent[2];
+    assert.deepEqual(ready.hooks, ["deferred"]);
+    assert.deepEqual(ready.early, ["early"]);
+  } finally {
+    env.restore();
+  }
+});
+
+test("fcm:config selection filters deferred hooks but never early hooks", () => {
+  const env = installEnv();
+  try {
+    const early = defineHook("early", (t) => t.installed(), { early: true });
+    const a = defineHook("dA", (t) => t.installed());
+    const b = defineHook("dB", (t) => t.installed());
+
+    runHooks([early, a, b]);
+    env.recvHandlers["fcm:config"]({ payload: { hooks: ["dA"] } });
+
+    const installed = env.sent
+      .filter((m) => envelopeOf(m).kind === "hook_installed")
+      .map((m) => envelopeOf(m).hook);
+    assert.deepEqual(installed, ["early", "dA"]);
+    const ready = env.sent.find((m) => envelopeOf(m).kind === "agent_ready")!;
+    assert.deepEqual(ready.hooks, ["dA"]);
+    assert.deepEqual(ready.early, ["early"]);
+  } finally {
+    env.restore();
+  }
+});
+
+test("per-run config reaches a deferred hook's install", () => {
+  const env = installEnv();
+  try {
+    let seen: unknown = null;
+    const hook = defineHook("cfg", (t, config) => {
+      seen = config.token;
+      t.installed();
+    });
+
+    runHooks([hook]);
+    env.recvHandlers["fcm:config"]({ payload: { config: { token: "abc" } } });
+
+    assert.equal(seen, "abc");
+  } finally {
+    env.restore();
+  }
+});
+
+test("the Java bridge routes deferred install through perform()", () => {
+  const env = installEnv();
+  try {
+    let performed = false;
+    const java = {
+      available: true,
+      perform: (fn: () => void) => {
+        performed = true;
+        fn();
+      },
+    };
+    const hook = defineHook("j", (t) => t.installed());
+
+    runHooks([hook], { java });
+    env.timers.forEach((fire) => fire());
+
+    assert.equal(performed, true);
+    assert.ok(kindsOf(env).includes("hook_installed"));
+  } finally {
+    env.restore();
+  }
+});
+
+test("the ObjC bridge routes deferred install through the main queue", () => {
+  const env = installEnv();
+  try {
+    let scheduledOnMainQueue = false;
+    const mainQueue = {};
+    const objc = {
+      available: true,
+      mainQueue,
+      schedule: (queue: unknown, fn: () => void) => {
+        scheduledOnMainQueue = queue === mainQueue;
+        fn();
+      },
+    };
+    const hook = defineHook("o", (t) => t.installed());
+
+    runHooks([hook], { objc });
+    env.timers.forEach((fire) => fire());
+
+    assert.equal(scheduledOnMainQueue, true);
+    assert.ok(kindsOf(env).includes("hook_installed"));
+  } finally {
+    env.restore();
+  }
+});
+
+test("a hook that throws in install is reported and does not stop siblings", () => {
+  const env = installEnv();
+  try {
+    const bad = defineHook("bad", () => {
+      throw new Error("install failed");
+    });
+    const good = defineHook("good", (t) => t.installed());
+
+    runHooks([bad, good]);
+    env.timers.forEach((fire) => fire());
+
+    const bySeqKind = env.sent.map((m) => [envelopeOf(m).hook, envelopeOf(m).kind]);
+    assert.deepEqual(bySeqKind, [
+      ["bad", "hook_error"],
+      ["good", "hook_installed"],
+      [null, "agent_ready"],
+    ]);
+    assert.match(env.sent[0].message as string, /install failed/);
+  } finally {
+    env.restore();
+  }
+});
+
+test("start() is idempotent across config and the timer fallback", () => {
+  const env = installEnv();
+  try {
+    const hook = defineHook("once", (t) => t.installed());
+
+    runHooks([hook]);
+    env.recvHandlers["fcm:config"]({ payload: {} });
+    env.timers.forEach((fire) => fire()); // must not install a second time
+
+    const installs = kindsOf(env).filter((k) => k === "hook_installed");
+    const readies = kindsOf(env).filter((k) => k === "agent_ready");
+    assert.equal(installs.length, 1);
+    assert.equal(readies.length, 1);
+  } finally {
+    env.restore();
+  }
+});

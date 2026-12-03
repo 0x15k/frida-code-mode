@@ -39,6 +39,7 @@ include = ["frida_code_mode*"]
     "_template/*.json",
     "_template/src/*.ts",
     "_template/src/hooks/*.ts",
+    "_template/test/*.mts",
     "_skills/*.md",
 ]
 

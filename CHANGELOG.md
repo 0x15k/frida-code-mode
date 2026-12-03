@@ -16,6 +16,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bridge-safe path; `agent_ready` now reports both the `hooks` and `early` sets.
   Early hooks must do only native `Interceptor` / `Module` work and are not
   subject to hook selection.
+- Unit test suite for the agent runtime (`agent/test/`, run with `npm test` →
+  `node --test` on Node >= 23.6 via native TypeScript type stripping, no extra
+  toolchain) covering the `_fcm` telemetry envelope and reserved-key handling,
+  hook selection, the early/deferred install split, and the Java / ObjC install
+  routing. CI runs it on Node 24.
 
 ### Fixed
 - Install a compatible MCP Python SDK and verify the built wheel over stdio in CI.
