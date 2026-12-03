@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 from uuid import UUID
@@ -10,9 +12,21 @@ import pytest
 import frida_code_mode.session as session_module
 from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import Platform, TargetConfig
-from frida_code_mode.errors import ExportCallError, SessionError, TargetNotFoundError
+from frida_code_mode.errors import (
+    AgentArtifactChangedError,
+    ExportCallError,
+    FridaServerUnavailable,
+    JailedDeviceError,
+    SessionError,
+    TargetNotFoundError,
+)
 from frida_code_mode.events import EventKind
-from frida_code_mode.session import AgentReloadError, CodeModeSession, ExportResult
+from frida_code_mode.session import (
+    AgentReloadError,
+    CodeModeSession,
+    ExportResult,
+    _PendingExport,
+)
 
 from .fakes import FakeDevice, FakeProcess, FakeScript
 
@@ -396,3 +410,315 @@ def test_teardown_discards_late_reply(tmp_path, monkeypatch, teardown):
             _call_counter(session, g1)
         assert closed_call.value.code == "session_closed"
     assert old_script.query_calls == (("readCounter", "[]"),)
+
+
+# -- failure paths: spawn/attach classification and device recovery --------
+
+
+def _raise(exc):
+    def _fn(*_args, **_kwargs):
+        raise exc
+
+    return _fn
+
+
+def _fake_frida_ns():
+    names = ("TimedOutError", "ProcessNotFoundError", "ServerNotRunningError", "TransportError")
+    return types.SimpleNamespace(**{name: type(name, (Exception,), {}) for name in names})
+
+
+def _attach_target():
+    return TargetConfig(platform=Platform.ANDROID, package="com.example.target", spawn=False)
+
+
+def test_device_property_returns_injected_device():
+    device = FakeDevice()
+    assert CodeModeSession(device, _spawn_target()).device is device
+
+
+def test_spawn_passes_activity_kwarg():
+    device = FakeDevice(scripts=[FakeScript("//s")])
+    CodeModeSession(device, _spawn_target(activity=".Main")).open()
+    assert device.spawned[0][1] == {"activity": ".Main"}
+
+
+def test_classify_spawn_error_maps_frida_and_string_signals(monkeypatch):
+    fake = _fake_frida_ns()
+    monkeypatch.setattr(session_module, "_frida", fake)
+    session = CodeModeSession(FakeDevice(), _spawn_target())
+    assert isinstance(session._classify_spawn_error(fake.ProcessNotFoundError("x")), TargetNotFoundError)
+    assert isinstance(session._classify_spawn_error(fake.ServerNotRunningError("x")), FridaServerUnavailable)
+    assert isinstance(session._classify_spawn_error(fake.TransportError("x")), FridaServerUnavailable)
+    assert isinstance(session._classify_spawn_error(Exception("process looks jailed")), JailedDeviceError)
+    assert isinstance(session._classify_spawn_error(Exception("unmapped failure")), SessionError)
+
+
+def test_spawn_retries_on_timeout_then_classifies(monkeypatch):
+    fake = _fake_frida_ns()
+    monkeypatch.setattr(session_module, "_frida", fake)
+    attempts: list[str] = []
+
+    def flaky_spawn(package, **_kwargs):
+        attempts.append(package)
+        raise fake.TimedOutError("too slow")
+
+    device = FakeDevice()
+    monkeypatch.setattr(device, "spawn", flaky_spawn)
+    session = CodeModeSession(device, _spawn_target())
+    with pytest.raises(SessionError):
+        session.open(spawn_attempts=2, spawn_backoff=0.0)
+    assert len(attempts) == 2
+
+
+def test_attach_recovers_after_device_gone():
+    recovered = FakeDevice(scripts=[FakeScript("//s")])
+    lost = FakeDevice()
+    lost.attach = _raise(RuntimeError("the device is gone"))
+    session = CodeModeSession(lost, _spawn_target(), reacquire=lambda: recovered)
+    session.open()
+    assert session.device is recovered
+    assert recovered.attached == [session.pid]
+
+
+def test_attach_reraises_classified_error():
+    device = FakeDevice()
+    device.attach = _raise(RuntimeError("unexpected attach failure"))
+    with pytest.raises(SessionError):
+        CodeModeSession(device, _spawn_target()).open()
+
+
+def test_recover_device_without_reacquire_is_unavailable():
+    device = FakeDevice()
+    device.attach = _raise(RuntimeError("device is gone"))
+    with pytest.raises(FridaServerUnavailable):
+        CodeModeSession(device, _spawn_target()).open()
+
+
+def test_find_process_resolves_by_name_without_scope_support(monkeypatch):
+    proc = FakeProcess(pid=7, name="com.example.target")
+    device = FakeDevice(scripts=[FakeScript("//s")], processes=[proc])
+
+    def enumerate_without_scope():
+        return [proc]
+
+    monkeypatch.setattr(device, "enumerate_processes", enumerate_without_scope)
+    session = CodeModeSession(device, _attach_target())
+    session.open()
+    assert session.pid == 7
+
+
+def test_find_process_recovers_after_device_gone(monkeypatch):
+    proc = FakeProcess(pid=9, name="com.example.target")
+    recovered = FakeDevice(scripts=[FakeScript("//s")], processes=[proc])
+    lost = FakeDevice(processes=[])
+    state = {"first": True}
+
+    def enumerate_processes(scope=None):
+        if state["first"]:
+            state["first"] = False
+            raise RuntimeError("device is gone")
+        return []
+
+    monkeypatch.setattr(lost, "enumerate_processes", enumerate_processes)
+    session = CodeModeSession(lost, _attach_target(), reacquire=lambda: recovered)
+    session.open()
+    assert session.pid == 9
+
+
+def test_find_process_reraises_unrelated_enumerate_error(monkeypatch):
+    device = FakeDevice(processes=[])
+    monkeypatch.setattr(device, "enumerate_processes", _raise(RuntimeError("enumeration blew up")))
+    with pytest.raises(RuntimeError, match="enumeration blew up"):
+        CodeModeSession(device, _attach_target()).open()
+
+
+# -- failure paths: loading, posting, and message parsing ------------------
+
+
+def test_load_rejects_changed_artifact(tmp_path):
+    session = CodeModeSession(FakeDevice(scripts=[FakeScript("//s")]), _spawn_target()).open()
+    path = tmp_path / "agent.js"
+    path.write_text("// fixture", encoding="utf-8")
+    compiled = CompiledAgent.from_path(path, path)
+    with pytest.raises(AgentArtifactChangedError):
+        session.load(compiled, expected_sha256="0" * 64)
+
+
+def test_install_reraises_load_failure_after_attempting_unload(tmp_path, monkeypatch):
+    script = FakeScript("//s")
+    monkeypatch.setattr(script, "load", _raise(RuntimeError("load failed")))
+    monkeypatch.setattr(script, "unload", _raise(RuntimeError("unload failed too")))
+    session = CodeModeSession(FakeDevice(scripts=[script]), _spawn_target()).open()
+    with pytest.raises(RuntimeError, match="load failed"):
+        session.load(_agent_file(tmp_path))
+
+
+def test_install_tolerates_config_post_failure(tmp_path, monkeypatch):
+    script = FakeScript("//s")
+    monkeypatch.setattr(script, "post", _raise(RuntimeError("post rejected")))
+    session = CodeModeSession(FakeDevice(scripts=[script]), _spawn_target()).open()
+    assert session.load(_agent_file(tmp_path)) == "agent"
+    assert script.loaded is True
+
+
+def test_control_message_without_observation_is_ignored(tmp_path):
+    script = FakeScript("//s", emissions=[{"type": "log", "payload": "noise"}])
+    session = CodeModeSession(FakeDevice(scripts=[script]), _spawn_target()).open()
+    session.load(_agent_file(tmp_path))
+    assert session.drain() == []
+    assert session.stats.events == 0
+
+
+def test_post_reaches_all_scripts_or_one_label(tmp_path):
+    first, second = FakeScript("//a"), FakeScript("//b")
+    session = CodeModeSession(FakeDevice(scripts=[first, second]), _spawn_target()).open()
+    agent = _agent_file(tmp_path)
+    session.load(agent, label="a")
+    session.load(agent, label="b")
+    first.posts.clear()
+    second.posts.clear()
+    session.post({"type": "broadcast"})
+    session.post({"type": "unicast"}, label="a")
+    assert {"type": "broadcast"} in first.posts and {"type": "broadcast"} in second.posts
+    assert {"type": "unicast"} in first.posts and {"type": "unicast"} not in second.posts
+
+
+# -- failure paths: call_export admission and worker guards -----------------
+
+
+def test_call_export_unknown_label_is_no_active_script(tmp_path):
+    session, _ = _open_counter(tmp_path, _counter_script(1))
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(label="missing", name="readCounter", expected_generation="whatever")
+    assert rejected.value.code == "no_active_script"
+
+
+def test_call_export_rejects_unserializable_arguments(tmp_path):
+    session, _ = _open_counter(tmp_path, _counter_script(1))
+    generation, _ = session.active_revision(label=_COUNTER_LABEL)
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(
+            label=_COUNTER_LABEL, name="readCounter", args=[object()], expected_generation=generation
+        )
+    assert rejected.value.code == "invalid_args"
+
+
+def test_call_export_is_busy_while_reload_flag_is_set(tmp_path):
+    session, _ = _open_counter(tmp_path, _counter_script(1))
+    session._reloading = True
+    try:
+        with pytest.raises(ExportCallError) as rejected:
+            session.call_export(label=_COUNTER_LABEL)
+        assert rejected.value.code == "busy"
+    finally:
+        session._reloading = False
+
+
+def test_call_export_handler_error_when_worker_cannot_start(tmp_path, monkeypatch):
+    session, _ = _open_counter(tmp_path, _counter_script(1))
+    generation, _ = session.active_revision(label=_COUNTER_LABEL)
+    monkeypatch.setattr(session_module, "Thread", _raise(RuntimeError("no threads")))
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(label=_COUNTER_LABEL, name="readCounter", expected_generation=generation)
+    assert rejected.value.code == "handler_error"
+    assert session._pending_export is None
+
+
+def test_run_export_ignores_a_stale_pending_slot(tmp_path):
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    stale = _PendingExport(session._scripts[0])
+    session._run_export(stale, "readCounter", "[]", time.monotonic() + 1, False)
+    assert script.query_calls == ()
+    assert session._pending_export is None
+
+
+def test_run_export_reports_target_lost_for_destroyed_script(tmp_path):
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    loaded = session._scripts[0]
+    loaded.script.unload()
+    pending = _PendingExport(loaded)
+    session._pending_export = pending
+    session._run_export(pending, "readCounter", "[]", time.monotonic() + 1, False)
+    with pytest.raises(ExportCallError) as rejected:
+        pending.response.result(timeout=1)
+    assert rejected.value.code == "target_lost"
+
+
+def test_run_export_detects_slot_change_after_probe(tmp_path, monkeypatch):
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    loaded = session._scripts[0]
+    pending = _PendingExport(loaded)
+    session._pending_export = pending
+    real_list = loaded.script.list_exports_sync
+
+    def clearing_probe():
+        session._pending_export = None
+        return real_list()
+
+    monkeypatch.setattr(loaded.script, "list_exports_sync", clearing_probe)
+    session._run_export(pending, "readCounter", "[]", time.monotonic() + 1, False)
+    assert script.query_calls == ()
+
+
+def test_run_export_times_out_when_deadline_already_passed(tmp_path):
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    loaded = session._scripts[0]
+    pending = _PendingExport(loaded)
+    session._pending_export = pending
+    session._run_export(pending, "readCounter", "[]", time.monotonic() - 1, False)
+    with pytest.raises(ExportCallError) as rejected:
+        pending.response.result(timeout=1)
+    assert rejected.value.code == "timeout"
+
+
+def test_call_export_target_lost_if_script_vanishes_after_result(tmp_path):
+    holder: dict = {}
+
+    def dispatch(name, _args):
+        holder["session"]._scripts = ()
+        if name is None:
+            return {"ok": True, "json": "[]"}
+        return {"ok": True, "json": json.dumps({"count": 1})}
+
+    script = FakeScript("counter", emissions=[_READY], query_dispatcher=dispatch)
+    session, _ = _open_counter(tmp_path, script)
+    holder["session"] = session
+    session.drain()
+    generation, _ = session.active_revision(label=_COUNTER_LABEL)
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(label=_COUNTER_LABEL, name="readCounter", expected_generation=generation)
+    assert rejected.value.code == "target_lost"
+
+
+# -- failure paths: reload guards and teardown ------------------------------
+
+
+def test_reload_rejects_nonpositive_or_nonfinite_startup_timeout(tmp_path):
+    session, agent = _open_counter(tmp_path, _counter_script(1))
+    for bad in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            session.reload(agent, label=_COUNTER_LABEL, startup_timeout=bad)
+
+
+def test_reload_after_close_is_session_closed(tmp_path):
+    session, agent = _open_counter(tmp_path, _counter_script(1))
+    session.close()
+    with pytest.raises(ExportCallError) as rejected:
+        session.reload(agent, label=_COUNTER_LABEL)
+    assert rejected.value.code == "session_closed"
+
+
+def test_close_is_idempotent_and_swallows_teardown_errors(tmp_path, monkeypatch):
+    script = FakeScript("//s")
+    device = FakeDevice(scripts=[script])
+    session = CodeModeSession(device, _spawn_target()).open()
+    session.load(_agent_file(tmp_path))
+    monkeypatch.setattr(script, "unload", _raise(RuntimeError("unload boom")))
+    monkeypatch.setattr(device._session, "detach", _raise(RuntimeError("detach boom")))
+    session.close()
+    assert session._closed is True
+    session.close()

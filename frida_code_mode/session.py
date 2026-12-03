@@ -183,8 +183,8 @@ class CodeModeSession:
                     time.sleep(backoff)
                     continue
                 raise self._classify_spawn_error(exc) from exc
-        assert last is not None
-        raise self._classify_spawn_error(last) from last
+        assert last is not None  # pragma: no cover - loop always returns or raises
+        raise self._classify_spawn_error(last) from last  # pragma: no cover
 
     def _attach(self, pid: int) -> Any:
         try:
@@ -403,7 +403,7 @@ class CodeModeSession:
             # The worker still owns the slot until Frida answers or the script is torn down.
             raise ExportCallError("timeout", generation=generation) from exc
 
-        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):  # pragma: no cover - lock-starvation guard
             raise ExportCallError("timeout", generation=generation)
         try:
             if self._script_for_label(label) is not loaded or loaded.script.is_destroyed:
