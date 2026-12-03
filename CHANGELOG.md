@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 - `runHooks(hooks, { swift })`: declare a bundle's `frida-swift-bridge` import
   so the runtime can gate on it. The Swift bridge has no `perform`/`schedule`
@@ -77,5 +79,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to actually exit (SIGTERM race), and `ensure()` re-provisions and resets the
   start deadline when the server is not yet running.
 
-[Unreleased]: https://github.com/0x15k/frida-code-mode/compare/v0.1.0...main
+[Unreleased]: https://github.com/0x15k/frida-code-mode/compare/v0.2.0...main
+[0.2.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.2.0
 [0.1.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.1.0
