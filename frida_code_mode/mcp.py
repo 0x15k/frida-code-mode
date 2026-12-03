@@ -31,10 +31,10 @@ from typing import Any
 from .cli import _default_project_dir, _event_to_dict
 from .compiler import CompiledAgent, HookCompiler
 from .config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
-from .errors import FridaCodeModeError
+from .errors import FridaCodeModeError, SessionError
 from .events import EventKind, HookEvent
 from .runner import CodeModeRunner
-from .session import CodeModeSession
+from .session import AgentReloadError, CodeModeSession
 from .transport import build_transport
 from .workspace import ensure_managed_workspace, prepare_inline_source
 
@@ -122,8 +122,6 @@ class _ManagedSession:
     session: CodeModeSession
     config: RunConfig
     project_dir: Path
-    last_good_source: str | None = None
-    last_good_path: Path | None = None
     last_sha256: str | None = None
 
 
@@ -228,7 +226,7 @@ class McpController:
         project: str | None = None,
         typecheck: bool = True,
     ) -> dict[str, Any]:
-        proj = Path(project) if project else self._workspace_fn()
+        proj = Path(project).resolve() if project else self._workspace_fn()
         compiled = self._compiler_factory(proj).compile(entry, output, typecheck=typecheck)
         return {
             "path": str(compiled.path),
@@ -318,7 +316,7 @@ class McpController:
                     "error": f"Unknown session_id {session_id!r}. Start a new session with keep_alive=True.",
                 }
             target_package = package or managed.package
-            project_dir = Path(project) if project else managed.project_dir
+            project_dir = Path(project).resolve() if project else managed.project_dir
         else:
             if not package:
                 return {
@@ -328,7 +326,7 @@ class McpController:
                     "error": "`package` is required when starting a new session.",
                 }
             target_package = package
-            project_dir = Path(project) if project else self._workspace_fn()
+            project_dir = Path(project).resolve() if project else self._workspace_fn()
 
         try:
             compiled, artifact_path = self._compile_input(
@@ -350,7 +348,6 @@ class McpController:
                 managed,
                 description=description,
                 artifact=compiled or artifact_path,
-                artifact_path=artifact_path,
                 sha256=sha256,
                 duration=duration,
                 max_events=max_events,
@@ -381,7 +378,6 @@ class McpController:
                 project_dir=project_dir,
                 description=description,
                 artifact=compiled or artifact_path,
-                artifact_path=artifact_path,
                 sha256=sha256,
                 duration=duration,
                 max_events=max_events,
@@ -411,7 +407,6 @@ class McpController:
         project_dir: Path,
         description: str,
         artifact: CompiledAgent | Path,
-        artifact_path: Path,
         sha256: str | None,
         duration: float,
         max_events: int,
@@ -457,7 +452,6 @@ class McpController:
             raise
 
         sid = uuid.uuid4().hex[:12]
-        source_text = artifact_path.read_text(encoding="utf-8")
         managed = _ManagedSession(
             session_id=sid,
             package=config.target.package,
@@ -466,8 +460,6 @@ class McpController:
             session=session,
             config=config,
             project_dir=project_dir,
-            last_good_source=source_text,
-            last_good_path=artifact_path,
             last_sha256=sha256,
         )
         with self._lock:
@@ -491,46 +483,38 @@ class McpController:
         *,
         description: str,
         artifact: CompiledAgent | Path,
-        artifact_path: Path,
         sha256: str | None,
         duration: float,
         max_events: int,
         hooks: tuple[str, ...],
         agent_config: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        candidate_source = artifact_path.read_text(encoding="utf-8")
         select = hooks or managed.config.hooks
         cfg = agent_config if agent_config is not None else (managed.config.agent_config or None)
+        events: list[HookEvent] = []
+
+        def verify_startup() -> None:
+            events.extend(managed.session.stream(timeout=duration))
+            _, error = _find_runtime_error(events)
+            if error is not None:
+                raise SessionError(error)
+
         managed.session.drain()
-        managed.session.reload(
-            artifact,
-            label=_MCP_SCRIPT_LABEL,
-            select_hooks=select,
-            agent_config=cfg,
-        )
-        events = list(managed.session.stream(timeout=duration))
-        err_event, err_msg = _find_runtime_error(events)
-        if err_event is not None:
-            rolled_back = False
-            if managed.last_good_source is not None:
-                rollback_target = managed.last_good_path or artifact_path
-                rollback_target.write_text(managed.last_good_source, encoding="utf-8")
-                managed.session.drain()
-                managed.session.reload(
-                    rollback_target,
-                    label=_MCP_SCRIPT_LABEL,
-                    select_hooks=select,
-                    agent_config=cfg,
-                )
-                managed.session.drain()
-                rolled_back = True
-            else:
-                managed.session.unload(_MCP_SCRIPT_LABEL)
-            summary = _summarize_events(events, max_events=max_events)
+        try:
+            managed.session.reload(
+                artifact,
+                label=_MCP_SCRIPT_LABEL,
+                select_hooks=select,
+                agent_config=cfg,
+                verify_startup=verify_startup,
+            )
+        except AgentReloadError as error:
+            if not error.previous_active:
+                managed.last_sha256 = None
             return {
                 "ok": False,
                 "stage": "runtime_init",
-                "rolled_back": rolled_back,
+                "rolled_back": error.rolled_back,
                 "safe_to_retry": True,
                 "description": description,
                 "package": managed.package,
@@ -538,12 +522,10 @@ class McpController:
                 "pid": managed.session.pid,
                 "reloaded": False,
                 "agent_sha256": managed.last_sha256,
-                "error": err_msg,
-                **summary,
+                "error": str(error),
+                **_summarize_events(events, max_events=max_events),
             }
 
-        managed.last_good_source = candidate_source
-        managed.last_good_path = artifact_path
         managed.last_sha256 = sha256
         summary = _summarize_events(events, max_events=max_events)
         return {
@@ -723,7 +705,7 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
     @server.tool()
     def compile_hook(entry: str, output: str, project: str | None = None) -> str:
         """Compile a TS/JS hook entry into a Frida agent; returns sha256 + size."""
-        proj = Path(project) if project else _default_project_dir()
+        proj = Path(project).resolve() if project else _default_project_dir()
         return json.dumps(ctrl.compile_hook(entry, output, project=str(proj)))
 
     @server.tool()
@@ -746,7 +728,7 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
         project: str | None = None,
     ) -> str:
         """Compile (if a .ts) and run a hook file on the device (compat wrapper)."""
-        proj = Path(project) if project else _default_project_dir()
+        proj = Path(project).resolve() if project else _default_project_dir()
         return json.dumps(
             ctrl.use_frida(
                 description=f"run_hook {Path(entry).name}",

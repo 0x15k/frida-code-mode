@@ -24,6 +24,7 @@ the agent chooses to `send()`.
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -41,7 +42,7 @@ from .errors import (
     SessionError,
     TargetNotFoundError,
 )
-from .events import HookEvent, parse_message
+from .events import EventKind, HookEvent, parse_message
 
 try:  # frida is optional at import time so the module is testable without it
     import frida as _frida
@@ -54,11 +55,27 @@ def _is_frida_exc(exc: BaseException, name: str) -> bool:
     return isinstance(cls, type) and isinstance(exc, cls)
 
 
+class AgentReloadError(SessionError):
+    """A rejected revision and the state of the previous revision."""
+
+    def __init__(self, message: str, *, previous_active: bool, rolled_back: bool = False) -> None:
+        super().__init__(message)
+        self.previous_active = previous_active
+        self.rolled_back = rolled_back
+
+
 @dataclass
 class _LoadedScript:
     label: str
     script: Any
-    agent: CompiledAgent | None
+    source: str
+    config: dict[str, Any]
+
+
+@dataclass
+class _StartupCheck:
+    failed: threading.Event = field(default_factory=threading.Event)
+    error: str | None = None
 
 
 @dataclass
@@ -207,27 +224,45 @@ class CodeModeSession:
             raise AgentArtifactChangedError(
                 "Compiled agent sha256 does not match the authorized value."
             )
-        source = Path(source_path).read_text()
-        label = label or (Path(source_path).stem if source_path else f"agent{len(self._scripts)}")
+        source = Path(source_path).read_text(encoding="utf-8")
+        label = label or Path(source_path).stem
+        with self._lock:
+            self._install(source, label, self._script_config(select_hooks, agent_config))
+            self.stats.installed_labels.append(label)
+        return label
 
-        script = self._session.create_script(source)
-        script.on("message", self._make_on_message(label))
-        script.load()
-
+    @staticmethod
+    def _script_config(
+        select_hooks: tuple[str, ...], agent_config: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if select_hooks:
             payload["hooks"] = list(select_hooks)
         if agent_config:
-            payload["config"] = agent_config
+            payload["config"] = dict(agent_config)
+        return payload
+
+    def _install(
+        self, source: str, label: str, config: dict[str, Any], startup: _StartupCheck | None = None,
+    ) -> _LoadedScript:
+        script = self._session.create_script(source)
+        script.on("message", self._make_on_message(label, startup))
         try:
-            script.post({"type": "fcm:config", "payload": payload})
+            script.load()
+        except Exception:
+            try:
+                script.unload()
+            except Exception:
+                pass
+            raise
+        try:
+            script.post({"type": "fcm:config", "payload": config})
         except Exception:
             # A non-runtime agent may not listen for fcm:config; harmless.
             pass
-
-        self._scripts.append(_LoadedScript(label=label, script=script, agent=compiled))
-        self.stats.installed_labels.append(label)
-        return label
+        loaded = _LoadedScript(label, script, source, config)
+        self._scripts.append(loaded)
+        return loaded
 
     def _as_compiled(
         self, agent: CompiledAgent | Path | str
@@ -236,7 +271,9 @@ class CodeModeSession:
             return agent, str(agent.path)
         return None, str(agent)
 
-    def _make_on_message(self, label: str) -> Callable[[dict[str, Any], bytes | None], None]:
+    def _make_on_message(
+        self, label: str, startup: _StartupCheck | None = None,
+    ) -> Callable[[dict[str, Any], bytes | None], None]:
         def on_message(message: dict[str, Any], data: bytes | None) -> None:
             event = parse_message(message, data, source=label)
             if event is None:
@@ -246,6 +283,12 @@ class CodeModeSession:
                 self.stats.events += 1
             except queue.Full:
                 self.stats.dropped += 1
+            if startup is not None and event.kind in (EventKind.FRIDA_ERROR, EventKind.HOOK_ERROR):
+                if not startup.failed.is_set():
+                    startup.error = str(
+                        event.data.get("description") or event.data.get("message") or event.kind.value
+                    )
+                    startup.failed.set()
 
         return on_message
 
@@ -266,32 +309,71 @@ class CodeModeSession:
         label: str | None = None,
         select_hooks: tuple[str, ...] = (),
         agent_config: dict[str, Any] | None = None,
+        startup_timeout: float | None = None,
+        verify_startup: Callable[[], None] | None = None,
     ) -> str:
-        """Hot-swap a (recompiled) agent into the live session without
-        respawning the target — the core REPL/watch primitive."""
+        """Replace a script without respawning the target.
+
+        When a startup window is supplied, resume the target and watch the
+        candidate for Frida and hook errors during that window. If replacement
+        fails or the caller's startup verification raises, restore the
+        previously loaded source and its configuration.
+        """
+        if startup_timeout is not None and (
+            not math.isfinite(startup_timeout) or startup_timeout <= 0
+        ):
+            raise ValueError("startup_timeout must be a finite positive number")
         with self._lock:
-            if label is not None:
-                self._unload(label)
-            return self.load(
-                agent, label=label, select_hooks=select_hooks, agent_config=agent_config
-            )
+            previous = [item for item in self._scripts if item.label == label]
+            removed: list[_LoadedScript] = []
+            candidate = None
+            startup = _StartupCheck() if startup_timeout is not None else None
+            try:
+                _, path = self._as_compiled(agent)
+                source = Path(path).read_text(encoding="utf-8")
+                source_label = label or Path(path).stem
+                for script in previous:
+                    self._unload_script(script)
+                    removed.append(script)
+                candidate = self._install(
+                    source, source_label, self._script_config(select_hooks, agent_config), startup,
+                )
+                if startup is not None:
+                    self.resume()
+                    if startup.failed.wait(timeout=startup_timeout):
+                        raise SessionError(f"Agent initialization failed: {startup.error}")
+                if verify_startup is not None:
+                    verify_startup()
+            except Exception as error:
+                try:
+                    if candidate is not None:
+                        self._unload_script(candidate)
+                    for script in removed:
+                        self._install(script.source, script.label, script.config)
+                except Exception as rollback_error:
+                    raise AgentReloadError(
+                        f"{error}. Rollback failed: {rollback_error}", previous_active=False,
+                    ) from rollback_error
+                detail = f"{error} (rolled back)" if removed else str(error)
+                raise AgentReloadError(
+                    detail, previous_active=bool(previous), rolled_back=bool(removed),
+                ) from error
+            self.stats.installed_labels.append(source_label)
+            return source_label
 
     def unload(self, label: str) -> None:
         """Unload a loaded script by label if present."""
         with self._lock:
-            self._unload(label)
+            for script in list(self._scripts):
+                if script.label == label:
+                    try:
+                        self._unload_script(script)
+                    except Exception:
+                        pass
 
-    def _unload(self, label: str) -> None:
-        remaining: list[_LoadedScript] = []
-        for loaded in self._scripts:
-            if loaded.label == label:
-                try:
-                    loaded.script.unload()
-                except Exception:
-                    pass
-            else:
-                remaining.append(loaded)
-        self._scripts = remaining
+    def _unload_script(self, loaded: _LoadedScript) -> None:
+        loaded.script.unload()
+        self._scripts.remove(loaded)
 
     # -- streaming ---------------------------------------------------------
 
