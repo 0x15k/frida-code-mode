@@ -127,6 +127,11 @@ function javaIsLive(java: { available?: boolean } | undefined): boolean {
   return !!java && java.available === true;
 }
 
+/** True when the iOS/macOS ObjC bridge is importable and live in this process. */
+function objcIsLive(objc: { available?: boolean } | undefined): boolean {
+  return !!objc && objc.available === true;
+}
+
 export interface RunOptions {
   /**
    * The imported Java bridge module (`import Java from "frida-java-bridge"`),
@@ -136,6 +141,23 @@ export interface RunOptions {
    * collision.
    */
   java?: { available?: boolean; perform?: (fn: () => void) => void };
+  /**
+   * The imported ObjC bridge module (`import ObjC from "frida-objc-bridge"`),
+   * or undefined on non-Apple targets. When provided and live, hook
+   * installation is scheduled on the ObjC main queue instead of running
+   * synchronously. This matters on a spawn-gated iOS process: the ObjC runtime
+   * reports `available` very early, but *calling* into it (e.g.
+   * `ObjC.classes.NSBundle.mainBundle()`) at the gate crashes the process
+   * natively. Deferring install to the main queue runs it only once the target
+   * is resumed and the run loop is pumping, so the same bundle works under both
+   * spawn and attach. Importing the bridge ONCE here also avoids the
+   * two-bridge collision.
+   */
+  objc?: {
+    available?: boolean;
+    mainQueue?: unknown;
+    schedule?: (queue: unknown, work: () => void) => void;
+  };
 }
 
 /**
@@ -182,6 +204,10 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
     started = true;
     if (javaIsLive(options.java) && options.java?.perform) {
       options.java.perform(installAll);
+    } else if (objcIsLive(options.objc) && options.objc?.schedule && options.objc?.mainQueue) {
+      // Defer ObjC hook installation to the main queue so no ObjC call runs at
+      // an iOS spawn-gate, where messaging the runtime crashes the process.
+      options.objc.schedule(options.objc.mainQueue, installAll);
     } else {
       installAll();
     }
