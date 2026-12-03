@@ -69,8 +69,8 @@ PACKAGE=com.android.settings    # an authorized target
 
 The GIFs capture terminal output as each test runs against the installed MCP
 server. Each test invokes `use_frida`, prints selected device events as the
-call returns, submits a failing revision, and checks `drain_session` for
-fresh events from the restored revision in the same PID.
+call returns, and loads a hook that throws on purpose. The test passes when
+`drain_session` returns fresh events from the restored revision in the same PID.
 
 - [Secure Notes on an Android API 31 emulator](assets/android-code-mode.gif).
   The capture shows the actual app screen alongside the MCP output. A native

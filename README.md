@@ -6,7 +6,7 @@ Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled afte
 
 ## Device demos
 
-These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs verify rollback in the same process. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
+These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs load a hook with an intentional runtime error, then verify rollback in the same process. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
 
 | Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
 |---|---|
