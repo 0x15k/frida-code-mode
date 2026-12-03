@@ -145,7 +145,7 @@ def _probe_full_access(adb: AdbClient, *, frida_module: Any | None = None) -> bo
         return False
     try:
         if frida_module is None:
-            import frida as frida_module
+            import frida as frida_module  # pragma: no cover - lazy binding import
 
         device = (
             frida_module.get_device(adb.serial, timeout=5000)

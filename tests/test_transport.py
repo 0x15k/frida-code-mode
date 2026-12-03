@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -194,3 +196,173 @@ def test_build_transport_dispatch():
         build_transport(TransportConfig(kind=TransportKind.SSH, host="d.local"), frida_module=_FakeFrida(_Dev())),
         SshForwardTransport,
     )
+
+
+# -- ssh transport: validation, forward lifecycle, teardown ----------------
+
+
+class _DeadProc:
+    """A forward process that has already exited, exposing captured stderr."""
+
+    def __init__(self, stderr_text: str = "permission denied") -> None:
+        self.stderr = io.StringIO(stderr_text)
+
+    def poll(self):
+        return 1
+
+    def terminate(self):
+        pass
+
+    def wait(self, timeout=None):
+        return 1
+
+    def kill(self):
+        pass
+
+
+class _StubbornProc:
+    """A forward that ignores terminate() until it is killed."""
+
+    def __init__(self) -> None:
+        self._alive = True
+        self.stderr = None
+        self.killed = False
+        self._waits = 0
+
+    def poll(self):
+        return None if self._alive else 0
+
+    def terminate(self):
+        pass
+
+    def wait(self, timeout=None):
+        self._waits += 1
+        if self._waits == 1:
+            raise subprocess.TimeoutExpired(cmd="ssh", timeout=timeout)
+        self._alive = False
+        return 0
+
+    def kill(self):
+        self.killed = True
+        self._alive = False
+
+
+def test_ssh_rejects_more_invalid_inputs():
+    with pytest.raises(ValueError):
+        SshForwardTransport(host="   ")
+    with pytest.raises(ValueError):
+        SshForwardTransport(host="device.local", strict_host_key_checking="no")
+    with pytest.raises(ValueError):
+        SshForwardTransport(host="device.local", connect_timeout_seconds=0)
+    with pytest.raises(ValueError):
+        SshForwardTransport(host="device.local", local_port=70000)
+
+
+def test_ssh_load_frida_imports_binding_when_absent():
+    pytest.importorskip("frida")
+    transport = SshForwardTransport(host="device.local")
+    assert transport._load_frida() is transport._frida is not None
+
+
+def test_ssh_device_property_raises_before_ready():
+    transport = SshForwardTransport(host="device.local", frida_module=_FakeFrida(_Dev()))
+    with pytest.raises(TransportError, match="not ready"):
+        _ = transport.device
+
+
+def test_ssh_device_available_after_start():
+    dev = _Dev()
+    transport = SshForwardTransport(
+        host="device.local", popen=lambda *a, **k: _Proc(), frida_module=_FakeFrida(dev)
+    )
+    transport.start()
+    assert transport.device is dev
+    transport.stop()
+
+
+def test_ssh_spawn_failure_is_transport_error():
+    def popen(*_a, **_k):
+        raise OSError("cannot exec ssh")
+
+    transport = SshForwardTransport(
+        host="device.local", popen=popen, frida_module=_FakeFrida(_Dev(fail_times=99))
+    )
+    with pytest.raises(TransportError, match="Could not start ssh"):
+        transport.start()
+    assert transport.status().state == TransportState.FAILED
+
+
+def test_ssh_forward_exits_before_connect():
+    transport = SshForwardTransport(
+        host="device.local",
+        popen=lambda *a, **k: _DeadProc("auth failed"),
+        frida_module=_FakeFrida(_Dev(fail_times=99)),
+    )
+    with pytest.raises(TransportError, match="exited before Frida connected"):
+        transport.start()
+
+
+def test_ssh_connect_times_out_when_frida_unreachable():
+    transport = SshForwardTransport(
+        host="device.local",
+        connect_timeout_seconds=1,
+        popen=lambda *a, **k: _Proc(),
+        frida_module=_FakeFrida(_Dev(fail_times=99)),
+    )
+    with pytest.raises(TransportError, match="did not become reachable"):
+        transport.start()
+
+
+def test_ssh_start_is_idempotent_when_ready():
+    transport = SshForwardTransport(
+        host="device.local", popen=lambda *a, **k: _Proc(), frida_module=_FakeFrida(_Dev())
+    )
+    transport.start()
+    assert transport.start().state == TransportState.READY
+    transport.stop()
+
+
+def test_ssh_stop_kills_process_when_terminate_times_out():
+    proc = _StubbornProc()
+    transport = SshForwardTransport(
+        host="device.local", popen=lambda *a, **k: proc, frida_module=_FakeFrida(_Dev(fail_times=1))
+    )
+    transport.start()
+    transport.stop()
+    assert proc.killed is True
+
+
+def test_ssh_status_reports_unexpected_forward_exit():
+    proc = _Proc()
+    transport = SshForwardTransport(
+        host="device.local", popen=lambda *a, **k: proc, frida_module=_FakeFrida(_Dev(fail_times=1))
+    )
+    transport.start()
+    assert transport.status().state == TransportState.READY
+    proc._alive = False
+    status = transport.status()
+    assert status.state == TransportState.FAILED
+    assert status.error == "ssh forward exited unexpectedly"
+    assert status.frida_reachable is False
+
+
+def test_ssh_start_wraps_unexpected_error(monkeypatch):
+    transport = SshForwardTransport(host="device.local", frida_module=_FakeFrida(_Dev()))
+
+    def boom():
+        raise ValueError("unexpected failure")
+
+    monkeypatch.setattr(transport, "_try_existing_remote", boom)
+    with pytest.raises(TransportError, match="Could not connect over SSH") as raised:
+        transport.start()
+    assert isinstance(raised.value.__cause__, ValueError)
+
+
+def test_ssh_context_manager_starts_and_stops():
+    transport = SshForwardTransport(
+        host="device.local", popen=lambda *a, **k: _Proc(), frida_module=_FakeFrida(_Dev())
+    )
+    with transport as active:
+        assert active is transport
+        assert active.status().state == TransportState.READY
+    assert transport.status().state == TransportState.STOPPED
