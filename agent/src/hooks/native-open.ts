@@ -1,12 +1,4 @@
-/**
- * Generic native example: trace libc `open()`/`openat()` calls.
- *
- * Target-agnostic — it names no package, path, or host. It demonstrates the
- * Frida-17-correct symbol lookup (`Module.findGlobalExportByName`, since the
- * old `Module.findExportByName(null, name)` form was removed in 17.x) and the
- * attributed-telemetry pattern: every intercepted call becomes an attributable
- * `hook_hit` carrying the opened path.
- */
+/** Trace libc open and openat using Frida 17's global export lookup. */
 
 import { defineHook } from "../runtime.js";
 

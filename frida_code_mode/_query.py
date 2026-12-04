@@ -61,7 +61,6 @@ def _binding_error(error: Exception) -> ExportCallError:
         target_errors = tuple(getattr(frida, name) for name in _TARGET_ERRORS)
         if isinstance(error, target_errors):
             return ExportCallError("target_lost")
-    # Frida RPC exceptions and other binding failures expose no query result.
     return ExportCallError("handler_error")
 
 

@@ -71,6 +71,88 @@ def test_runner_end_to_end_with_fakes(tmp_path):
     assert any(e.kind == EventKind.AGENT_READY for e in result.events)
 
 
+@pytest.mark.parametrize(
+    ("max_events", "max_event_bytes", "expected", "oversized", "over_limit"),
+    [
+        (1, 14, ["é"], 1, 1),
+        (None, None, ["éé", "é", "ok"], 0, 0),
+        (0, None, [], 0, 3),
+    ],
+)
+def test_runner_bounds_retained_payloads(
+    tmp_path, max_events, max_event_bytes, expected, oversized, over_limit,
+):
+    script = FakeScript("", emissions=[
+        {"type": "send", "payload": {"value": value}} for value in ("éé", "é", "ok")
+    ])
+    transport = _FakeTransport(FakeDevice(scripts=[script]))
+    agent = tmp_path / "agent.js"
+    agent.write_text("// fixture", encoding="utf-8")
+    result = CodeModeRunner(transport_factory=lambda *args, **kwargs: transport).run(
+        RunConfig(
+            target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
+            duration=0.02,
+            ensure_server=False,
+            max_events=max_events,
+            max_event_bytes=max_event_bytes,
+        ),
+        agent,
+    )
+    assert [event.data["value"] for event in result.events] == expected
+    assert result.stats.oversized_events == oversized
+    assert result.stats.over_event_limit == over_limit
+    assert result.stats.dropped == 0
+
+
+@pytest.mark.parametrize(
+    ("budget", "remaining", "reason"),
+    [(1.0, 0.75, "budget"), (0.1, 0.0, "budget"), (10.0, 2.0, "timeout")],
+)
+def test_runner_budget_accounts_for_setup(monkeypatch, tmp_path, budget, remaining, reason):
+    class RecordingSession(runner_pkg.CodeModeSession):
+        def stream(self, *, timeout=None, idle_timeout=None):
+            assert timeout == remaining
+            self.stats.termination_reason = "timeout"
+            return iter(())
+
+    clock = iter((5.0, 5.25))
+    monkeypatch.setattr(runner_pkg, "monotonic", lambda: next(clock), raising=False)
+    monkeypatch.setattr(runner_pkg, "CodeModeSession", RecordingSession)
+    transport = _FakeTransport(FakeDevice())
+    agent = tmp_path / "agent.js"
+    agent.write_text("// fixture", encoding="utf-8")
+    result = CodeModeRunner(transport_factory=lambda *args, **kwargs: transport).run(
+        RunConfig(
+            target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
+            duration=2.0,
+            budget_seconds=budget,
+            ensure_server=False,
+        ),
+        agent,
+    )
+    assert result.stats.termination_reason == reason
+    assert transport.stopped
+
+
+def test_runner_counts_runtime_errors_after_the_event_cap(tmp_path):
+    script = FakeScript("", emissions=[
+        {"type": "send", "payload": {"value": "first"}},
+        {"type": "error", "description": "runtime failed"},
+    ])
+    transport = _FakeTransport(FakeDevice(scripts=[script]))
+    agent = tmp_path / "agent.js"
+    agent.write_text("// fixture", encoding="utf-8")
+    result = CodeModeRunner(transport_factory=lambda *args, **kwargs: transport).run(
+        RunConfig(
+            target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
+            duration=0.02, ensure_server=False, max_events=1,
+        ),
+        agent,
+    )
+    assert [event.kind for event in result.events] == [EventKind.RAW]
+    assert result.error_count == 1
+
+
 def test_server_is_ensured_before_transport_starts(tmp_path):
     """Regression: with a dead frida-server, starting the transport first caches
     a jailed device handle that later spawn() cannot use. frida-server must be

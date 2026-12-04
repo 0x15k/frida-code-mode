@@ -62,8 +62,8 @@ def test_repl_builds_reloads_resumes_and_streams(tmp_path):
     assert repl.run(poll_interval=0.01, max_seconds=0.1) is True
 
     assert compiler.calls >= 1
-    assert device.resumed == [4242]  # resumed exactly once
-    assert reloads and reloads[0][1] is None  # first reload succeeded
+    assert device.resumed == [4242]
+    assert reloads and reloads[0][1] is None
     assert any(e.kind == EventKind.HOOK_HIT and e.hook == "native-open" for e in seen)
     session.close()
 

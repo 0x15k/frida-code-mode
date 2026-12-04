@@ -75,9 +75,9 @@ def test_local_usb_reacquire():
 
 def test_remote_start_ready():
     dev = _Dev()
-    t = RemoteTransport(host="10.0.0.5", port=27042, frida_module=_FakeFrida(dev))
+    t = RemoteTransport(host="192.0.2.10", port=27042, frida_module=_FakeFrida(dev))
     status = t.start()
-    assert status.frida_reachable and t.endpoint == "10.0.0.5:27042"
+    assert status.frida_reachable and t.endpoint == "192.0.2.10:27042"
 
 
 def test_remote_context_reacquires_and_cleans_up():
@@ -163,7 +163,7 @@ def test_ssh_adopts_existing_forward_without_spawning():
     t = SshForwardTransport(host="device.local", popen=popen, frida_module=_FakeFrida(dev))
     status = t.start()
     assert status.frida_reachable is True
-    assert spawned == []  # adopted, never spawned
+    assert spawned == []
     t.stop()
 
 
@@ -179,7 +179,7 @@ def test_ssh_spawns_forward_when_no_existing():
     assert status.frida_reachable is True
     assert status.process_running is True
     t.stop()
-    assert proc.terminated is True  # clean teardown of the owned forward
+    assert proc.terminated is True
 
 
 def test_ssh_validates_inputs():
@@ -200,7 +200,13 @@ def test_build_transport_dispatch():
     )
 
 
-# -- ssh transport: validation, forward lifecycle, teardown ----------------
+def test_usb_iproxy_uses_the_existing_loopback_forward():
+    transport = build_transport(
+        TransportConfig(kind=TransportKind.USB, use_iproxy=True, local_port=27999),
+        frida_module=_FakeFrida(_Dev()),
+    )
+    assert isinstance(transport, RemoteTransport)
+    assert transport.endpoint == "127.0.0.1:27999"
 
 
 class _DeadProc:
@@ -368,9 +374,6 @@ def test_ssh_context_manager_starts_and_stops():
         assert active is transport
         assert active.status().state == TransportState.READY
     assert transport.status().state == TransportState.STOPPED
-
-
-# -- local usb transport: binding load, readiness, failure wrapping --------
 
 
 def test_local_load_frida_imports_binding_when_absent():

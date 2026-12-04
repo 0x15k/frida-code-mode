@@ -1,15 +1,4 @@
-/**
- * Generic Android/Java example: observe `java.io.File.exists()` calls and the
- * path each one tested. This is a neutral, widely-applicable probe (many apps
- * stat filesystem paths during startup, including root/emulator checks) and
- * names no specific target.
- *
- * Note the Frida-17 discipline: this file does NOT reference a global `Java`.
- * The Java bridge is imported once in `index.ts` and handed to `runHooks`,
- * which runs every hook inside a single `Java.perform`. Here we obtain the
- * bridge via the config the host posts, or fall back to the module import the
- * entry point injected — never a core global, which no longer exists in 17.
- */
+/** Uses the shared Java bridge supplied by the entry point or hook config. */
 
 import { defineHook, HookConfig } from "../runtime.js";
 

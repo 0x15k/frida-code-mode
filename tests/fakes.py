@@ -154,7 +154,8 @@ class FakeDevice:
 
 def make_adb_runner(responses: dict[str, str]) -> Callable[[Any], subprocess.CompletedProcess[str]]:
     """Build an adb command runner that matches a needle against the joined
-    command and returns the mapped stdout (default empty, returncode 0).
+    command arguments (`cmd[1:]`, excluding the `adb` executable path) and
+    returns the mapped stdout (default empty, returncode 0).
 
     The LONGEST matching needle wins, so a specific command
     (`ls /data/local/tmp/frida-server`) is never shadowed by a short needle
@@ -162,7 +163,7 @@ def make_adb_runner(responses: dict[str, str]) -> Callable[[Any], subprocess.Com
     """
 
     def runner(cmd: Any) -> subprocess.CompletedProcess[str]:
-        joined = " ".join(str(c) for c in cmd)
+        joined = " ".join(str(c) for c in cmd[1:])
         best: tuple[int, str] | None = None
         for needle, out in responses.items():
             if needle in joined and (best is None or len(needle) > best[0]):

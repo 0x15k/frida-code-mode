@@ -23,8 +23,8 @@ from frida_code_mode.errors import FridaServerError, FridaServerUnavailable
 from .fakes import make_adb_runner
 
 
-def _adb(responses):
-    return AdbClient("emulator-5554", runner=make_adb_runner(responses))
+def _adb(responses, *, adb_path: str = "adb"):
+    return AdbClient("emulator-5554", adb_path=adb_path, runner=make_adb_runner(responses))
 
 
 def test_resolve_target_version_explicit():
@@ -34,12 +34,11 @@ def test_resolve_target_version_explicit():
 
 
 def test_ensure_downloads_and_starts_then_verifies(tmp_path):
-    # Device: rooted, no server installed/running, arch arm64.
     responses = {
         "id": "uid=0(root)",
         "getprop ro.product.cpu.abi": "arm64-v8a",
-        "ls /data/local/tmp/frida-server": "",  # not installed yet
-        "ps": "init\nzygote\n",  # frida-server not running
+        "ls /data/local/tmp/frida-server": "",
+        "ps": "init\nzygote\n",
     }
     adb = _adb(responses)
     pushed = []
@@ -205,9 +204,6 @@ def test_ensure_restarts_server_that_finishes_dying_during_poll(tmp_path):
     assert calls["fetched"] == 0
 
 
-# -- version resolution, arch, fetch, and probe/force failure paths --------
-
-
 class _Resp:
     def __init__(self, body: bytes) -> None:
         self._body = body
@@ -285,7 +281,11 @@ def test_ensure_rejects_mismatched_running_server():
         "--version": "16.0.0",
         "ps": "frida-server\n",
     }
-    manager = FridaServerManager(_adb(responses), fetch=lambda *a: None, probe=lambda a: True)
+    manager = FridaServerManager(
+        _adb(responses, adb_path="/Users/runner/Library/Android/sdk/platform-tools/adb"),
+        fetch=lambda *a: None,
+        probe=lambda a: True,
+    )
     with pytest.raises(FridaServerError, match="different frida-server"):
         manager.ensure(version="17.30.0")
 

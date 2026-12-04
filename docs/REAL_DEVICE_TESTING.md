@@ -3,15 +3,14 @@
 CI has no phone attached, so the unit suite exercises the device paths against
 injected fakes and genuinely compiles the agent, but it cannot prove hooks fire
 on a real target. That proof is a manual step against a device you are
-authorized to instrument. Nothing below hard-codes a target: set `PACKAGE` and
-`SERIAL` yourself. For a neutral smoke you can use AOSP's own
-`com.android.settings`; for the Java path, any JVM app you own.
+authorized to instrument. Set `PACKAGE` and `SERIAL` for your test device.
 
 ## Prerequisites
 
 - A **rooted** Android emulator or device on `adb devices` (a Google-APIs AVD
   supports `adb root` for free), or an iOS device reachable over USB/SSH.
-- `frida` 17.x Python bindings and Node ≥ 18 on the host.
+- Frida 17.x Python bindings, Node.js and npm on the host. Development checks
+  use Node.js 24.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
@@ -21,8 +20,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 ## Steps
 
 ```bash
-SERIAL=emulator-5554            # your adb serial
-PACKAGE=com.android.settings    # an authorized target
+: "${SERIAL:?Set SERIAL to your adb device serial}"
+: "${PACKAGE:?Set PACKAGE to your Android test app ID}"
 
 # 1. Device + frida-server readiness (a real protocol round-trip, not a PID)
 .venv/bin/frida-code-mode devices
@@ -64,87 +63,52 @@ PACKAGE=com.android.settings    # an authorized target
 - the Java bridge is bundled once and actually produces events;
 - transport/server recovery holds under a mid-run server kill.
 
-
 ## Verified support matrix
 
-"Verified" here means executed on real hardware with the output captured — not
-inferred. Each cell names the date, the environment, and the evidence. Set
-`SERIAL`/`PACKAGE` yourself; no device identifier is recorded here.
+These results were reproduced on 2026-12-03 with the installed `1.0.0`
+wheel and its MCP extra. The device workflow uses the installed MCP server
+over stdio, with both spawn and attach on each test app.
 
-### iOS — jailbroken device over USB
+| Test environment | Checks passed |
+| --- | --- |
+| Pixel 4 AVD, Android 12 / API 31, arm64-v8a, Google Play image | 14, seven each for spawn and attach in an owned Android diagnostic app |
+| Physical iPhone, iOS 16.7.16, arm64, Objective-C test app | 14, seven each for spawn and attach |
+| Physical iPhone, iOS 16.7.16, arm64, Swift diagnostic app | 14, seven each for spawn and attach, including confirmation of the Swift readiness signal |
 
-Verified 2026-12-03 on a jailbroken iPhone (iOS 16.7.16, arm64) with Frida
-17.30.0 host bindings and `--transport usb --no-server` (the jailbreak manages
-`frida-server`). Targets: the project's Swift fixture
-(`org.example.fcm.swiftfixture`) and a native target; serial supplied via
-`--serial`.
+Each scenario verified attributed telemetry and query results, preservation
+of the active generation after a compile error, same-PID reload, a fresh
+generation after rollback, rejection of stale generations, legacy telemetry
+from a bundle without RPC, a stuck query's timeout, and close during a pending
+query. The close test checked that the pending call reports `target_lost`.
 
-| Capability | Status | Evidence |
-|---|---|---|
-| Spawn (early hook, pre-resume) | ✅ | 48 events / 46 attributed `hook_hit`, 0 errors, 0 dropped; intercepts from the app's own binary load and `dyld` upward |
-| Attach (running process) | ✅ | `hook_installed` + `agent_ready` into the live PID, 0 errors |
-| Hot-reload (same PID) | ✅ | agent A→B swapped in one PID; envelope generation changed with no respawn |
-| Live-query discovery | ✅ | `fcmQuery` discovery returned `[modules, ping]` with descriptions |
-| Live-query invocation | ✅ | `ping([1,2,"x"])` → `{pong:true, echo:[1,2,"x"]}`; `modules()` → `{count:465}` (on-demand native introspection over RPC) |
-| Stale-generation guard | ✅ | a call pinned to the pre-reload generation was rejected with `stale_generation` |
-| No-query bundle | ✅ | an agent without `queries` reported `unsupported_bundle` on discovery |
+Additional checks with the same wheel:
 
-### Android — rooted emulator
+- One Pixel 4 bundle emitted early telemetry while the spawned app was
+  paused. Its deferred Java hook emitted telemetry and `agent_ready` after
+  resume.
+- The SDK's observation budget, retained-event cap, and payload byte cap
+  passed on the Pixel 4 in both spawn and attach.
+- A Pixel 4 MCP run recorded 199 queue drops alongside an untruncated reply.
+  An empty drain retained the cumulative count.
+- Direct TCP over an ADB forward and a loopback SSH forward both carried
+  generation-attributed telemetry and an RPC query from the Android fixture.
+  The SSH test verified the forwarder's host key.
+- On the Pixel 4, the v1 host discovered and called a bundle compiled with
+  the 0.3 runtime. Description discovery returned the legacy query names
+  with an empty descriptions map.
+- On the iPhone, an operator-managed USB `iproxy` forward accepted a
+  non-default loopback port. Frida enumerated processes and the forward
+  stayed open after the transport stopped.
 
-Verified 2026-12-03 on a rooted Google-APIs AVD (Android 11 / API 30, arm64-v8a,
-`adb root`) with Frida 17.30.0, `--transport usb`. Target: AOSP
-`com.android.settings`; serial supplied via `--serial`. `frida-server` was
-auto-provisioned by the tool (not pre-installed).
+The Pixel 4 restored a boot snapshot with a root-owned Frida server already
+running. The device tests reused that endpoint with `ensure_server=False`.
+Fresh Android server provisioning and recovery were exercised by the unit suite.
 
-| Capability | Status | Evidence |
-|---|---|---|
-| frida-server provisioning | ✅ | downloaded, pushed, and started the arm64 server automatically; protocol round-trip answered |
-| Spawn (early hook, pre-resume) | ✅ | 24 events / 22 attributed `hook_hit`, 0 errors; intercepts from `boot.art`, `Settings.apk`, dex/art loads upward |
-| Attach (running process) | ✅ | `hook_installed` + `agent_ready` into the live PID, 0 errors |
-| Hot-reload (same PID) | ✅ | agent A→B swapped in one PID with a changed generation, no respawn |
-| Live-query discovery + invocation | ✅ | discovery `[modules, ping]`; `ping([1,2,"x"])` echoed; `modules()` → `{count:269}` |
-| Stale-generation guard | ✅ | pre-reload generation rejected with `stale_generation` |
+### Host verification
 
-The GIF under "Recorded MCP checks" shows a prior green Java-path run on an
-API-31 emulator.
-
-### 1.0.0 candidate acceptance
-
-The installed `1.0.0rc1` and `1.0.0` wheels, with the `mcp` extra, each passed
-42 USB checks on macOS. These checks covered a diagnostic fixture on the rooted Android API 30
-emulator and the Objective-C and Swift routes on a physical iPhone running
-iOS 16.7.16. Each target passed both spawn and attach, including attributed
-events, reload in the same PID, rollback, and close during a pending query.
-
-Both builds also attached to the Android fixture, received generation-tagged
-telemetry, and invoked a query over direct TCP using an ADB forward and over
-an SSH forward with host-key verification. Those transport checks used
-loopback endpoints on the test host. An additional iOS run verified that the
-candidate discovered and called queries from a 0.3 bundle.
-
-### Host (Python)
-
-| Environment | Status | Evidence |
-|---|---|---|
-| Local unit suite (macOS, Python 3.10, 3.12, 3.13) | Verified | 273 tests, 100% statements and branches, with the Node toolchain present |
-| Installed candidate wheel with MCP (Python 3.10 and 3.12) | Verified | CLI scaffolding, MCP tool discovery, and concurrent requests over stdio |
-| Hosted Linux and macOS CI (Python 3.10, 3.12, 3.13) | Configured | The CI and release workflows enforce full coverage. The local acceptance run did not push a hosted run. |
-
-## Recorded MCP checks
-
-The GIFs show actual `hook_hit` events from intercepted calls inside the app
-process. The test agent generates the input strings and lets the original
-methods run. Each run records a hit on v1, another after reloading v2, and a
-fresh hit from v2 after a deliberately failing third revision. The PID stays
-the same throughout.
-
-- [Secure Notes on an Android API 31 emulator](assets/android-code-mode.gif).
-  The Java hook observes `StringBuilder.reverse()` turn `FCM-v1-demo` into
-  `omed-1v-MCF`. After reload and rollback, it observes the equivalent v2 call.
-- [No Escape on an iPhone X with iOS 16.7.16](assets/ios-code-mode.gif).
-  The ObjC hook observes `NSString -substringFromIndex:` turn `FCM-v1-demo`
-  into `v1-demo`. After reload and rollback, it observes the equivalent v2 call.
-
-A separate cold-start check on the Swift fixture verified the early hook,
-main-queue ObjC install, reflection of `SmokeReading` and rollback in one
-session on the same iPhone.
+| Environment | Result |
+| --- | --- |
+| macOS and Python 3.10, 3.12, and 3.13 | 297 tests per version, 100% statement and branch coverage |
+| Linux arm64 container with Python 3.12 and Node.js 24 | 297 Python tests at 100% statement and branch coverage, 23 agent tests, Ruff, typecheck, and build |
+| Clean wheel install with the MCP extra on macOS and Python 3.13 | CLI scaffolding, MCP tool discovery, and concurrent requests over stdio |
+| GitHub Actions | Python 3.10, 3.12, and 3.13 on ubuntu-latest and macos-latest (ruff + pytest with 100% coverage), installed wheel (CLI + MCP), and Node.js 24 agent (typecheck, 23 tests, build) |

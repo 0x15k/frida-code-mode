@@ -33,7 +33,6 @@ async def verify_mcp(executable: Path, cwd: Path) -> None:
         skill = await session.read_resource(SKILL_URI)
         assert "session_id" in skill.contents[0].text
 
-        # A device is unnecessary for checking the tool's request/response contract.
         result = await session.call_tool("use_frida", {})
         assert not result.isError
         payload = json.loads(result.content[0].text)

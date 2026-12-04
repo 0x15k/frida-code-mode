@@ -1,28 +1,3 @@
-/**
- * frida-code-mode agent runtime.
- *
- * This is the thin, target-agnostic library a hook author imports. It does two
- * things that matter:
- *
- *  1. Structured, attributable telemetry. Every `send()` the agent emits is
- *     wrapped in a reserved `_fcm` envelope that records which hook produced the
- *     event, a monotonic sequence number, and a timestamp. The Python host reads
- *     that envelope to attribute each event to its originating hook (`hook_hit`)
- *     without the hook author having to hand-roll a convention, and without the
- *     host having to guess.
- *
- *  2. Single-bundle hook composition. On Frida 17 the language bridges
- *     (`Java`, `ObjC`, `Swift`) were moved OUT of the GumJS core, so a hook must
- *     `import` the bridge and be bundled by frida-compile. A second, independent
- *     consequence: loading TWO scripts that each embed `frida-java-bridge` into
- *     the SAME process yields ZERO events (the bridges collide). The fix baked
- *     into this runtime is to compose every hook into ONE agent via `runHooks`,
- *     so the bridge is imported exactly once per process.
- *
- * No application identifiers, hosts, or paths are hard-coded here. A hook
- * receives whatever configuration the host posts at load time via `onConfig`.
- */
-
 export const FCM_PROTOCOL_VERSION = 1 as const;
 
 /** Event kinds carried in the `_fcm` envelope. `custom` is for anything a hook
@@ -398,10 +373,6 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
   };
 
   const installAll = (): void => {
-    // A bundle may declare the Swift bridge via `options.swift`. The bridge has
-    // no scheduling primitive to route through, so the only thing to do here is
-    // surface a clear, actionable signal when it was declared but is not live —
-    // otherwise each Swift hook would fail opaquely inside the bridge.
     if (options.swift !== undefined && !swiftIsLive(options.swift)) {
       emit("log", null, {
         message:
@@ -418,10 +389,7 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
     ready = true;
   };
 
-  // Early hooks install NOW, synchronously, while a spawned target is still
-  // paused at the gate — before `resume()` and before `fcm:config` — so their
-  // native interception is armed ahead of the app's own early initialization.
-  // They run with empty config and are never filtered by selection.
+  // Install early hooks before the host resumes a spawned target.
   for (const hook of earlyHooks) installOne(hook, {});
 
   // `recv` lets the host post per-run config and hook selection before the
@@ -451,7 +419,6 @@ export function runHooks(hooks: Hook[], options: RunOptions = {}): void {
     }
   };
 
-  // If the host never posts config, install on the next tick anyway so a bare
-  // `runHooks([...])` still works without a mandatory handshake.
+  // Allow standalone bundles to start without a host config message.
   setTimeout(() => start(), 50);
 }

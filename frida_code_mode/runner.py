@@ -8,14 +8,16 @@ the orchestration is unit-testable without a device.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from .compiler import CompiledAgent, HookCompiler
 from .config import Platform, RunConfig
-from .events import HookEvent
+from .events import EventKind, HookEvent
 from .session import CodeModeSession, SessionStats
 from .transport import Transport, build_transport
 
@@ -26,14 +28,19 @@ class RunResult:
     agent_sha256: str | None
     events: list[HookEvent] = field(default_factory=list)
     stats: SessionStats | None = None
+    _observed_errors: int | None = None
 
     def by_hook(self, hook: str) -> list[HookEvent]:
         return [e for e in self.events if e.hook == hook]
 
     def hits(self) -> list[HookEvent]:
-        from .events import EventKind
-
         return [e for e in self.events if e.kind == EventKind.HOOK_HIT]
+
+    @property
+    def error_count(self) -> int:
+        if self._observed_errors is not None:
+            return self._observed_errors
+        return sum(event.kind in (EventKind.HOOK_ERROR, EventKind.FRIDA_ERROR) for event in self.events)
 
 
 class CodeModeRunner:
@@ -76,6 +83,7 @@ class CodeModeRunner:
         transport verifies and caches is the rooted one. (The manager uses adb,
         not the Frida device, so it has no dependency on the transport.)
         """
+        deadline = None if config.budget_seconds is None else monotonic() + config.budget_seconds
         transport = self._transport_factory(config.transport, frida_module=self._frida)
         self._maybe_ensure_server(config)
         transport.start()
@@ -92,23 +100,48 @@ class CodeModeRunner:
                     agent_config=config.agent_config or None,
                     expected_sha256=config.expected_sha256,
                 )
-                events = session.collect(config.duration)
-                return RunResult(
-                    package=config.target.package,
-                    agent_sha256=compiled.sha256 if compiled else None,
-                    events=events,
-                    stats=session.stats,
-                )
+                session.resume()
+                return self._collect(session, config, compiled, deadline)
             finally:
                 session.close()
         finally:
             transport.stop()
 
+    @staticmethod
+    def _collect(
+        session: CodeModeSession, config: RunConfig, compiled: CompiledAgent | None,
+        deadline: float | None,
+    ) -> RunResult:
+        remaining = config.duration if deadline is None else max(0.0, deadline - monotonic())
+        budget_limited = deadline is not None and remaining <= config.duration
+        events: list[HookEvent] = []
+        oversized = over_limit = errors = 0
+        for event in session.stream(timeout=min(config.duration, remaining)):
+            errors += event.kind in (EventKind.HOOK_ERROR, EventKind.FRIDA_ERROR)
+            if config.max_events is not None and len(events) >= config.max_events:
+                over_limit += 1
+                continue
+            if config.max_event_bytes is not None:
+                payload = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
+                if len(payload.encode("utf-8", errors="backslashreplace")) > config.max_event_bytes:
+                    oversized += 1
+                    continue
+            events.append(event)
+        return RunResult(
+            package=config.target.package,
+            agent_sha256=compiled.sha256 if compiled else None,
+            events=events,
+            stats=replace(
+                session.stats, oversized_events=oversized, over_event_limit=over_limit,
+                termination_reason="budget" if budget_limited else session.stats.termination_reason,
+            ),
+            _observed_errors=errors,
+        )
+
     def _maybe_ensure_server(self, config: RunConfig) -> None:
         if config.target.platform != Platform.ANDROID or not config.ensure_server:
             return
         if self._server_manager_factory is None:
-            # Default: build a manager bound to the configured serial.
             from .android import AdbClient, FridaServerManager
 
             manager = FridaServerManager(AdbClient(config.transport.serial))

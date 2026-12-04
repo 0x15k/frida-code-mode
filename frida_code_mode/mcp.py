@@ -90,6 +90,8 @@ def _run_config(
         duration=duration,
         hooks=tuple(hooks or ()),
         agent_config=agent_config or {},
+        max_events=None,
+        max_event_bytes=None,
         ensure_server=ensure_server,
     )
 
@@ -98,6 +100,7 @@ def _summarize_events(
     events: list[HookEvent],
     *,
     max_events: int,
+    dropped_events: int,
 ) -> dict[str, Any]:
     total = len(events)
     hits_list = [e for e in events if e.kind == EventKind.HOOK_HIT]
@@ -108,6 +111,7 @@ def _summarize_events(
     return {
         "events": [_event_to_dict(e) for e in sliced],
         "total_events": total,
+        "dropped_events": dropped_events,
         "truncated": truncated,
         "hits": len(hits_list),
         "hits_by_hook": by_hook,
@@ -433,7 +437,10 @@ class McpController:
 
         runner = self._runner_factory(project_dir)
         result = runner.run(config, compiled or artifact_path)
-        summary = _summarize_events(result.events, max_events=max_events)
+        summary = _summarize_events(
+            result.events, max_events=max_events,
+            dropped_events=result.stats.dropped if result.stats else 0,
+        )
         err_event, err_msg = _find_runtime_error(result.events)
         return {
             "ok": err_event is None,
@@ -479,7 +486,9 @@ class McpController:
             events = session.collect(duration)
             err_event, err_msg = _find_runtime_error(events)
             if err_event is not None:
-                summary = _summarize_events(events, max_events=max_events)
+                summary = _summarize_events(
+                    events, max_events=max_events, dropped_events=session.stats.dropped,
+                )
                 session.close()
                 transport.stop()
                 return {
@@ -512,7 +521,9 @@ class McpController:
         )
         with self._lock:
             self._sessions = {**self._sessions, sid: managed}
-        summary = _summarize_events(events, max_events=max_events)
+        summary = _summarize_events(
+            events, max_events=max_events, dropped_events=session.stats.dropped,
+        )
         return {
             "ok": True,
             "description": description,
@@ -581,10 +592,14 @@ class McpController:
                 "reloaded": False,
                 **_revision_metadata(managed.session),
                 "error": str(error),
-                **_summarize_events(events, max_events=max_events),
+                **_summarize_events(
+                    events, max_events=max_events, dropped_events=managed.session.stats.dropped,
+                ),
             }
 
-        summary = _summarize_events(events, max_events=max_events)
+        summary = _summarize_events(
+            events, max_events=max_events, dropped_events=managed.session.stats.dropped,
+        )
         return {
             "ok": True,
             "description": description,
@@ -610,12 +625,15 @@ class McpController:
             return {"ok": False, "error": f"Unknown session_id {session_id!r}"}
         with managed.events_lock:
             events = list(managed.session.stream(timeout=duration))
+            summary = _summarize_events(
+                events, max_events=max_events, dropped_events=managed.session.stats.dropped,
+            )
         return {
             "ok": True,
             "session_id": session_id,
             "package": managed.package,
             "pid": managed.session.pid,
-            **_summarize_events(events, max_events=max_events),
+            **summary,
         }
 
     def close_session(
@@ -630,18 +648,23 @@ class McpController:
             return {"ok": False, "error": f"Unknown session_id {session_id!r}"}
         pid = managed.session.pid
         managed.session.close()
+        killed = False
+        kill_status: dict[str, str] = {}
         if kill_process and pid is not None:
             try:
                 managed.transport.device.kill(pid)
-            except Exception:
-                pass
+            except Exception as error:
+                kill_status = {"kill_error": str(error)}
+            else:
+                killed = True
         managed.transport.stop()
         return {
             "ok": True,
             "closed": session_id,
             "package": managed.package,
             "pid": pid,
-            "killed": bool(kill_process and pid is not None),
+            "killed": killed,
+            **kill_status,
         }
 
 

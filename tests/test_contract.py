@@ -107,10 +107,9 @@ def test_wire_envelope_round_trips_through_python_parser() -> None:
     assert event.kind == EventKind.HOOK_HIT
     assert event.hook == "libc-open"
     assert event.seq == 7
-    assert event.agent_ts == ts_millis / 1000.0  # ms -> s conversion is part of the contract
+    assert event.agent_ts == ts_millis / 1000.0
     assert event.source == "probe"
     assert event.generation == "gen1"
-    # The reserved envelope is stripped; the consumer sees only the hook's fields.
     assert event.data == {"api": "libc.open", "path": "/etc/hosts"}
 
 

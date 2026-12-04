@@ -31,7 +31,7 @@ from .config import (
     TransportKind,
 )
 from .errors import FridaCodeModeError
-from .events import EventKind, HookEvent
+from .events import HookEvent
 from .workspace import ensure_managed_workspace, prepare_inline_source, scaffold_workspace
 
 if TYPE_CHECKING:
@@ -196,9 +196,7 @@ def _cmd_exec(args: argparse.Namespace) -> int:
 def _report_run(result: RunResult) -> int:
     for event in result.events:
         _print_event(event)
-    errors = sum(
-        event.kind in (EventKind.HOOK_ERROR, EventKind.FRIDA_ERROR) for event in result.events
-    )
+    errors = result.error_count
     summary = {
         "summary": True,
         "package": result.package,
@@ -278,7 +276,10 @@ def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--frida-version", default=None, help="Pin frida-server version")
     p.add_argument("--project", default=None, help="Agent project dir (default: ./agent)")
     p.add_argument("--output", default=None, help="Compiled agent output path")
-    p.add_argument("--no-typecheck", action="store_true", help="Skip frida-compile typecheck")
+    p.add_argument(
+        "--no-typecheck", action="store_true",
+        help="Legacy flag to disable bundle compression. frida-compile still checks types.",
+    )
     p.add_argument("--force-compile", action="store_true", help="Compile even a .js entry")
 
 
@@ -311,7 +312,10 @@ def build_parser() -> argparse.ArgumentParser:
     compile_p.add_argument("entry")
     compile_p.add_argument("-o", "--output", required=True)
     compile_p.add_argument("--project", default=None)
-    compile_p.add_argument("--no-typecheck", action="store_true")
+    compile_p.add_argument(
+        "--no-typecheck", action="store_true",
+        help="Legacy flag to disable bundle compression. frida-compile still checks types.",
+    )
     compile_p.set_defaults(func=_cmd_compile)
 
     run_p = sub.add_parser("run", help="Compile (if needed), run on device, stream events")

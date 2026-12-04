@@ -24,6 +24,8 @@ the agent chooses to `send()`.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import math
 import queue
 import threading
@@ -109,6 +111,8 @@ class SessionStats:
     dropped: int = 0
     installed_labels: list[str] = field(default_factory=list)
     termination_reason: str | None = None
+    oversized_events: int = 0
+    over_event_limit: int = 0
 
 
 class CodeModeSession:
@@ -134,7 +138,6 @@ class CodeModeSession:
         self._dispatcher_support: dict[str, bool] = {}
         self.stats = SessionStats()
 
-    # -- lifecycle ---------------------------------------------------------
 
     @property
     def pid(self) -> int | None:
@@ -158,8 +161,20 @@ class CodeModeSession:
         """Spawn (default) or attach to the target, leaving it paused when
         spawned so hooks can be installed before `resume()`."""
         if self._target.spawn:
+            spawn_device = self._device
             self._pid = self._spawn_with_retry(spawn_attempts, spawn_backoff)
-            self._session = self._attach(self._pid)
+            try:
+                self._session = self._attach(self._pid)
+            except Exception:
+                try:
+                    spawn_device.kill(self._pid)
+                except Exception as cleanup_error:
+                    logging.getLogger(__name__).warning(
+                        "Could not terminate paused process %s after attach failure: %s",
+                        self._pid,
+                        cleanup_error,
+                    )
+                raise
         else:
             target = self._find_process()
             if target is None:
@@ -237,7 +252,6 @@ class CodeModeSession:
             )
         return SessionError(f"Frida error during spawn/attach: {exc}")
 
-    # -- loading agents ----------------------------------------------------
 
     def load(
         self,
@@ -255,16 +269,13 @@ class CodeModeSession:
         per-run config reach the agent without being compiled into it.
         """
         compiled, source_path = self._as_compiled(agent)
-        if expected_sha256 and compiled and compiled.sha256 != expected_sha256:
-            raise AgentArtifactChangedError(
-                "Compiled agent sha256 does not match the authorized value."
-            )
-        source = Path(source_path).read_text(encoding="utf-8")
+        compiled_sha256 = compiled.sha256 if compiled else None
+        source = self._read_agent_source(source_path, compiled_sha256, expected_sha256)
         label = label or Path(source_path).stem
         with self._lock:
             loaded = self._install(
                 source, label, self._script_config(select_hooks, agent_config),
-                sha256=compiled.sha256 if compiled else None,
+                sha256=compiled_sha256 or expected_sha256,
             )
             self._scripts = (*self._scripts, loaded)
             self.stats.installed_labels.append(label)
@@ -310,6 +321,16 @@ class CodeModeSession:
         if isinstance(agent, CompiledAgent):
             return agent, str(agent.path)
         return None, str(agent)
+
+    @staticmethod
+    def _read_agent_source(path: str, *authorized_hashes: str | None) -> str:
+        source = Path(path).read_bytes()
+        actual_hash = hashlib.sha256(source).hexdigest()
+        if set(authorized_hashes) - {None, actual_hash}:
+            raise AgentArtifactChangedError(
+                "Compiled agent sha256 does not match the authorized value."
+            )
+        return source.decode("utf-8")
 
     def _make_on_message(
         self, label: str, generation: str, startup: _StartupCheck | None = None,
@@ -509,20 +530,22 @@ class CodeModeSession:
         startup_timeout: float | None,
         verify_startup: Callable[[], None] | None,
     ) -> str:
-        previous = [item for item in self._scripts if item.label == label]
+        previous: tuple[_LoadedScript, ...] = ()
         removed: tuple[_LoadedScript, ...] = ()
         candidate = None
         startup = _StartupCheck() if startup_timeout is not None else None
         try:
             compiled, path = self._as_compiled(agent)
-            source = Path(path).read_text(encoding="utf-8")
             source_label = label or Path(path).stem
+            previous = tuple(item for item in self._scripts if item.label == source_label)
+            compiled_sha256 = compiled.sha256 if compiled else None
+            source = self._read_agent_source(path, compiled_sha256)
             for script in previous:
                 self._unload_script(script)
                 removed = (*removed, script)
             candidate = self._install(
                 source, source_label, self._script_config(select_hooks, agent_config), startup,
-                sha256=compiled.sha256 if compiled else None,
+                sha256=compiled_sha256,
             )
             if startup is not None:
                 self.resume()
@@ -568,7 +591,6 @@ class CodeModeSession:
         self._invalidate_export(loaded)
         self._scripts = tuple(item for item in self._scripts if item is not loaded)
 
-    # -- streaming ---------------------------------------------------------
 
     def stream(
         self, *, timeout: float | None = None, idle_timeout: float | None = None
@@ -588,7 +610,7 @@ class CodeModeSession:
             if deadline is not None:
                 wait = min(wait, max(0.0, deadline - time.monotonic()))
             try:
-                event = self._queue.get(timeout=max(0.01, wait))
+                event = self._queue.get(timeout=wait)
             except queue.Empty:
                 if idle_timeout is not None and time.monotonic() - last >= idle_timeout:
                     self.stats.termination_reason = "idle"
@@ -611,7 +633,6 @@ class CodeModeSession:
             except queue.Empty:
                 return out
 
-    # -- teardown ----------------------------------------------------------
 
     def close(self) -> None:
         with self._lock:

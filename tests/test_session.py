@@ -61,7 +61,6 @@ def test_spawn_load_stream_and_attribution(tmp_path):
         _agent_file(tmp_path), label="agent0", select_hooks=("native-open",), agent_config={"k": 1}
     )
     assert label == "agent0"
-    # fcm:config posted with selection + config
     assert script.posts and script.posts[0]["type"] == "fcm:config"
     assert script.posts[0]["payload"]["hooks"] == ["native-open"]
     assert script.posts[0]["payload"]["config"] == {"k": 1}
@@ -86,7 +85,7 @@ def test_attach_mode_resolves_by_application_identifier():
     session = CodeModeSession(device, target)
     session.open()
     assert session.pid == 10
-    assert device.spawned == []  # attach, never spawn
+    assert device.spawned == []
 
 
 def test_attach_mode_missing_process_raises():
@@ -95,6 +94,38 @@ def test_attach_mode_missing_process_raises():
     session = CodeModeSession(device, target)
     with pytest.raises(TargetNotFoundError):
         session.open()
+
+
+def test_reload_without_label_replaces_script_and_updates_generation(tmp_path):
+    first, second, restored = (FakeScript("") for _ in range(3))
+    device = FakeDevice(scripts=[first, second, restored])
+    with CodeModeSession(device, _spawn_target()).open() as session:
+        agent = tmp_path / "agent.js"
+        agent.write_text("// first", encoding="utf-8")
+        assert session.load(agent) == "agent"
+        first_generation, _ = session.active_revision(label="agent")
+
+        agent.write_text("// second", encoding="utf-8")
+        assert session.reload(agent) == "agent"
+        second_generation, _ = session.active_revision(label="agent")
+        assert first.unloaded and second.loaded
+        assert second_generation is not None and second_generation != first_generation
+        assert len(device.spawned) == 1
+
+        agent.unlink()
+        with pytest.raises(AgentReloadError) as missing:
+            session.reload(agent)
+        assert missing.value.previous_active and not missing.value.rolled_back
+        assert not second.unloaded
+
+        agent.write_text("// rejected", encoding="utf-8")
+        with pytest.raises(AgentReloadError) as rejected:
+            session.reload(agent, verify_startup=_reject_startup)
+        assert rejected.value.previous_active and rejected.value.rolled_back
+        restored_generation, _ = session.active_revision(label="agent")
+        assert second.unloaded and restored.unloaded
+        assert device._session.created[-1].source == "// second"
+        assert restored_generation is not None and restored_generation != second_generation
 
 
 def test_reload_swaps_script_without_respawn(tmp_path):
@@ -108,7 +139,6 @@ def test_reload_swaps_script_without_respawn(tmp_path):
     session.reload(agent, label="repl")
     assert first.unloaded is True
     assert second.loaded is True
-    # still exactly one spawn / attach
     assert len(device.spawned) == 1 and len(device.attached) == 1
 
 
@@ -414,9 +444,6 @@ def test_teardown_discards_late_reply(tmp_path, monkeypatch, teardown):
     assert old_script.query_calls == (("readCounter", "[]"),)
 
 
-# -- failure paths: spawn/attach classification and device recovery --------
-
-
 def _raise(exc):
     def _fn(*_args, **_kwargs):
         raise exc
@@ -489,6 +516,28 @@ def test_attach_reraises_classified_error():
         CodeModeSession(device, _spawn_target()).open()
 
 
+@pytest.mark.parametrize("spawn", [True, False])
+def test_attach_failure_cleans_up_only_the_pid_spawned_by_the_session(spawn):
+    device = FakeDevice(processes=[FakeProcess(pid=7, name="com.example.target")])
+    device.attach = _raise(RuntimeError("attach failed"))
+    target = TargetConfig(platform=Platform.ANDROID, package="com.example.target", spawn=spawn)
+    session = CodeModeSession(device, target)
+    with pytest.raises(SessionError, match="attach failed"):
+        session.open()
+    session.close()
+    assert device.killed == ([4242] if spawn else [])
+    assert device.resumed == []
+
+
+def test_spawn_cleanup_failure_preserves_attach_error(caplog):
+    device = FakeDevice()
+    device.attach = _raise(RuntimeError("attach failed"))
+    device.kill = _raise(RuntimeError("cleanup failed"))
+    with pytest.raises(SessionError, match="attach failed"):
+        CodeModeSession(device, _spawn_target()).open()
+    assert "cleanup failed" in caplog.text
+
+
 def test_recover_device_without_reacquire_is_unavailable():
     device = FakeDevice()
     device.attach = _raise(RuntimeError("device is gone"))
@@ -534,9 +583,6 @@ def test_find_process_reraises_unrelated_enumerate_error(monkeypatch):
         CodeModeSession(device, _attach_target()).open()
 
 
-# -- failure paths: loading, posting, and message parsing ------------------
-
-
 def test_load_rejects_changed_artifact(tmp_path):
     session = CodeModeSession(FakeDevice(scripts=[FakeScript("//s")]), _spawn_target()).open()
     path = tmp_path / "agent.js"
@@ -544,6 +590,41 @@ def test_load_rejects_changed_artifact(tmp_path):
     compiled = CompiledAgent.from_path(path, path)
     with pytest.raises(AgentArtifactChangedError):
         session.load(compiled, expected_sha256="0" * 64)
+
+
+@pytest.mark.parametrize("use_compiled", [False, True])
+def test_load_checks_the_bytes_before_installation(tmp_path, use_compiled):
+    device = FakeDevice()
+    path = tmp_path / "agent.js"
+    path.write_text("// authorized", encoding="utf-8")
+    compiled = CompiledAgent.from_path(path, path)
+    agent = compiled if use_compiled else path
+    with CodeModeSession(device, _spawn_target()).open() as session:
+        path.write_text("// changed", encoding="utf-8")
+        with pytest.raises(AgentArtifactChangedError):
+            session.load(agent, expected_sha256=compiled.sha256)
+        assert device._session.created == []
+        path.write_text("// authorized", encoding="utf-8")
+        assert session.load(agent, expected_sha256=compiled.sha256) == "agent"
+        assert device._session.created[0].source == "// authorized"
+
+
+def test_reload_rejects_changed_artifact_before_unloading_active_script(tmp_path):
+    device = FakeDevice()
+    path = tmp_path / "agent.js"
+    path.write_text("// authorized", encoding="utf-8")
+    compiled = CompiledAgent.from_path(path, path)
+    with CodeModeSession(device, _spawn_target()).open() as session:
+        session.load(compiled)
+        revision = session.active_revision(label="agent")
+        path.write_text("// changed", encoding="utf-8")
+        with pytest.raises(AgentReloadError) as rejected:
+            session.reload(compiled)
+        assert isinstance(rejected.value.__cause__, AgentArtifactChangedError)
+        assert rejected.value.previous_active and not rejected.value.rolled_back
+        active, = device._session.created
+        assert not active.unloaded
+        assert session.active_revision(label="agent") == revision
 
 
 def test_install_reraises_load_failure_after_attempting_unload(tmp_path, monkeypatch):
@@ -583,9 +664,6 @@ def test_post_reaches_all_scripts_or_one_label(tmp_path):
     session.post({"type": "unicast"}, label="a")
     assert {"type": "broadcast"} in first.posts and {"type": "broadcast"} in second.posts
     assert {"type": "unicast"} in first.posts and {"type": "unicast"} not in second.posts
-
-
-# -- failure paths: call_export admission and worker guards -----------------
 
 
 def test_call_export_unknown_label_is_no_active_script(tmp_path):
@@ -694,9 +772,6 @@ def test_call_export_target_lost_if_script_vanishes_after_result(tmp_path):
     with pytest.raises(ExportCallError) as rejected:
         session.call_export(label=_COUNTER_LABEL, name="readCounter", expected_generation=generation)
     assert rejected.value.code == "target_lost"
-
-
-# -- failure paths: reload guards and teardown ------------------------------
 
 
 def test_reload_rejects_nonpositive_or_nonfinite_startup_timeout(tmp_path):

@@ -57,7 +57,6 @@ __all__ = [
     "HookEvent",
     "EventKind",
     "parse_message",
-    # errors
     "FridaCodeModeError",
     "CompilationError",
     "ToolchainNotFoundError",

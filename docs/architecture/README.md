@@ -1,25 +1,41 @@
 # Runtime architecture
 
-[Open the interactive Archify diagram](runtime.html). The [editable model](runtime.architecture.json) links its components to source at revision `77c2368`. Download the HTML and open it in a browser to explore the diagram.
+[Open the interactive Archify diagram](runtime.html) or inspect its [editable model](runtime.architecture.json). Download the HTML and open it in a browser. Its repository references are pinned to local v1.0.0 revision `e559ff3`. The links below point to source in the checkout.
 
-## Request path
+## Start and reload
 
-1. [McpController](../../frida_code_mode/mcp.py#L250) receives TypeScript or an entry file. [HookCompiler](../../frida_code_mode/compiler.py#L91) builds one JavaScript bundle on the host.
-2. The controller selects [USB, remote TCP or SSH](../../frida_code_mode/transport/__init__.py#L25). [CodeModeSession](../../frida_code_mode/session.py#L119) spawns or attaches to the target and [loads the script](../../frida_code_mode/session.py#L245) into its process.
-3. [runHooks](../../agent/src/runtime.ts#L189) installs the bundle's hooks in the target process. Deferred hooks use `Java.perform()`, the ObjC main queue, or the direct path. A Swift hook can import `frida-swift-bridge` directly and check `Swift.available` in the target process.
-4. Frida messages reach [the event parser](../../frida_code_mode/events.py#L66), and MCP can return them from the initial call or through `drain_session`. The session [retains the previous source and configuration](../../frida_code_mode/session.py#L305) so a failed replacement can be rolled back.
+1. [McpController](../../frida_code_mode/mcp.py#L322) accepts inline TypeScript or a project entry point. [HookCompiler](../../frida_code_mode/compiler.py#L91) compiles one JavaScript bundle for the managed session.
+2. The controller starts a [USB, remote TCP or SSH transport](../../frida_code_mode/transport/__init__.py#L25). [CodeModeSession](../../frida_code_mode/session.py#L158) spawns or attaches, then [loads the script and posts `fcm:config`](../../frida_code_mode/session.py#L293). Each installed script gets a fresh host-issued generation.
+3. [runHooks](../../agent/src/runtime.ts#L350) invokes early installers during script load. Deferred installers run via `Java.perform()`, the ObjC main queue, or the direct path. The runtime emits `agent_ready` after invoking the installers, including when a sibling installer fails. Async installers settle independently. The Swift signal reports bridge availability.
+4. [Managed reload](../../frida_code_mode/mcp.py#L528) uses the same session ID and PID. [The session](../../frida_code_mode/session.py#L487) rejects reload while a query holds the call slot. It unloads the prior script, checks the candidate during startup, and reinstalls the previous source and configuration if verification fails. Both replacement and rollback issue a fresh generation.
 
-`agent_ready` is emitted after the runtime invokes the installers. An asynchronous installer can settle later.
+## Queries and telemetry
+
+- [`call_export`](../../frida_code_mode/mcp.py#L758) discovers the bundle's named queries and can include descriptions and schemas. Named calls supply the expected generation. [The session](../../frida_code_mode/session.py#L369) reserves one in-flight call slot and rejects stale generations or calls during reload. A caller timeout leaves the slot occupied until Frida replies or teardown releases it.
+- The [Python dispatcher adapter](../../frida_code_mode/_query.py#L105) invokes the agent's [`fcmQuery` export](../../agent/src/runtime.ts#L259) and validates its JSON reply. A bundle without the export returns `unsupported_bundle`. A dispatcher awaiting startup returns `agent_not_ready`. An individual handler can report `query_not_ready` after startup.
+- Agent `send()` messages arrive independently. [The parser](../../frida_code_mode/events.py#L68) attributes events to their source and generation. [The message handler](../../frida_code_mode/session.py#L333) records a valid `agent_ready` for query dispatch before attempting to enqueue it. MCP returns queued events on startup, reload, or [`drain_session`](../../frida_code_mode/mcp.py#L600).
+
+## Review findings
+
+| Priority | Finding at `e559ff3` | Fix and regression check |
+| --- | --- | --- |
+| High | Reload without an explicit label left two scripts loaded under the same filename-based label. | Reload now resolves the label before finding the active script. The regression covers replacement, a missing file, and rollback. [Implementation](../../frida_code_mode/session.py#L522), [test](../../tests/test_session.py#L99) |
+| High | An attach error after spawn left the process paused. | Failed attach attempts terminate the PID only when this session spawned it. A cleanup failure is logged and the original attach error propagates. [Implementation](../../frida_code_mode/session.py#L158), [tests](../../tests/test_session.py#L520) |
+| Medium | MCP reported `killed: true` when the kill call raised. | Session closure still succeeds and reports `killed: false` with a `kill_error` field. [Implementation](../../frida_code_mode/mcp.py#L621), [test](../../tests/test_mcp.py#L806) |
+
+MCP includes cumulative queue-overflow losses as `dropped_events` alongside
+the current response's `truncated` flag. Python runner limits and their
+separate counters are in the [public contract](../CONTRACT.md#python-artifact-and-transport-configuration).
 
 ## Graphify source map
 
-A code-only Graphify scan of the tracked tree at `77c2368` found 674 nodes and 1,823 edges. `CodeModeSession`, `HookEvent`, `McpController` and `HookCompiler` were its most connected nodes. Those degrees include test references. The runtime path above follows the actual call sites.
+The code-only scan of the tracked tree at `e559ff3` produced 923 nodes and 2,631 edges. Its most connected nodes include `CodeModeSession` (99), `FakeScript` (71), `FakeDevice` (60), and `McpController` (44). These counts include test references. Findings were confirmed against call sites and with device-free fakes.
 
-To reproduce the scan without local configuration or build artifacts, run this from the repository:
+From the repository, reproduce the scan with:
 
 ```sh
 scan_dir="$(mktemp -d)"
-git archive 77c2368 | tar -x -C "$scan_dir"
+git archive e559ff3 | tar -x -C "$scan_dir"
 graphify extract "$scan_dir" --code-only
 graphify explain CodeModeSession --graph "$scan_dir/graphify-out/graph.json"
 ```

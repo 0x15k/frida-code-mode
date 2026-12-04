@@ -120,6 +120,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to actually exit (SIGTERM race), and `ensure()` re-provisions and resets the
   start deadline when the server is not yet running.
 
-[Unreleased]: https://github.com/0x15k/frida-code-mode/compare/v0.2.0...main
+[Unreleased]: https://github.com/0x15k/frida-code-mode/compare/v1.0.0...main
+[1.0.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v1.0.0
+[0.3.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.3.0
 [0.2.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.2.0
 [0.1.0]: https://github.com/0x15k/frida-code-mode/releases/tag/v0.1.0

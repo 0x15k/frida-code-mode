@@ -99,14 +99,12 @@ def parse_message(
 
     payload = message.get("payload")
     if not isinstance(payload, dict):
-        # A bare `send(42)` or `send("hi")` — still an observation, wrap it.
         return HookEvent(
             kind=EventKind.RAW, hook=None, data={"value": payload}, source=source, generation=generation
         )
 
     envelope = payload.get(FCM_ENVELOPE_KEY)
     if not isinstance(envelope, dict):
-        # A dict payload without our envelope: a non-runtime hook. Keep it all.
         return HookEvent(
             kind=EventKind.RAW, hook=None, data=dict(payload), source=source, generation=generation
         )

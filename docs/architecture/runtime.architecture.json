@@ -7,7 +7,8 @@
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/0x15k/frida-code-mode",
-      "revision": "77c2368613409e051530e0b582157738a5a1bc02"
+      "revision": "e559ff3674b91948805c8582973839e241ebbbd5",
+      "link_mode": "local-only"
     }
   },
   "layout": {
@@ -18,17 +19,22 @@
       "id": "mcp",
       "type": "backend",
       "label": "MCP controller",
-      "sublabel": "TypeScript + session ID",
+      "sublabel": "Managed session ID",
       "sources": [
         {
           "path": "frida_code_mode/mcp.py",
-          "line": 250,
-          "end_line": 272
+          "line": 452,
+          "end_line": 514
         },
         {
           "path": "frida_code_mode/mcp.py",
-          "line": 480,
-          "end_line": 527
+          "line": 528,
+          "end_line": 559
+        },
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 752,
+          "end_line": 779
         }
       ]
     },
@@ -36,12 +42,17 @@
       "id": "compiler",
       "type": "backend",
       "label": "HookCompiler",
-      "sublabel": "Local Frida bundle",
+      "sublabel": "One compiled bundle",
       "sources": [
         {
           "path": "frida_code_mode/compiler.py",
           "line": 91,
-          "end_line": 136
+          "end_line": 139
+        },
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 322,
+          "end_line": 405
         }
       ]
     },
@@ -49,53 +60,104 @@
       "id": "session",
       "type": "backend",
       "label": "CodeModeSession",
-      "sublabel": "Process lifecycle and events",
+      "sublabel": "PID and active generation",
       "sources": [
         {
           "path": "frida_code_mode/session.py",
-          "line": 119,
-          "end_line": 157
+          "line": 157,
+          "end_line": 170
         },
         {
           "path": "frida_code_mode/session.py",
-          "line": 245,
-          "end_line": 265
+          "line": 284,
+          "end_line": 305
         },
         {
           "path": "frida_code_mode/session.py",
-          "line": 305,
-          "end_line": 360
+          "line": 468,
+          "end_line": 550
         }
       ]
     },
     {
       "id": "transport",
-      "type": "cloud",
+      "type": "backend",
       "label": "Frida transport",
-      "sublabel": "USB, remote or SSH",
+      "sublabel": "USB, TCP or SSH",
       "sources": [
         {
           "path": "frida_code_mode/transport/__init__.py",
           "line": 25,
-          "end_line": 40
+          "end_line": 49
         }
       ]
     },
     {
       "id": "agent",
       "type": "backend",
-      "label": "Agent in the target process",
-      "sublabel": "GumJS + imported bridges",
+      "label": "Target agent",
+      "sublabel": "GumJS in target process",
       "sources": [
         {
           "path": "agent/src/runtime.ts",
-          "line": 189,
-          "end_line": 223
+          "line": 284,
+          "end_line": 324
         },
         {
           "path": "agent/src/runtime.ts",
-          "line": 237,
-          "end_line": 255
+          "line": 375,
+          "end_line": 425
+        },
+        {
+          "path": "agent/src/runtime.ts",
+          "line": 427,
+          "end_line": 450
+        }
+      ]
+    },
+    {
+      "id": "rpc",
+      "type": "backend",
+      "label": "Query admission and RPC",
+      "sublabel": "One in-flight call per session",
+      "sources": [
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 257,
+          "end_line": 296
+        },
+        {
+          "path": "frida_code_mode/session.py",
+          "line": 350,
+          "end_line": 457
+        },
+        {
+          "path": "frida_code_mode/_query.py",
+          "line": 105,
+          "end_line": 136
+        }
+      ]
+    },
+    {
+      "id": "events",
+      "type": "backend",
+      "label": "Session event queue",
+      "sublabel": "Parsed telemetry by generation",
+      "sources": [
+        {
+          "path": "frida_code_mode/session.py",
+          "line": 314,
+          "end_line": 338
+        },
+        {
+          "path": "frida_code_mode/events.py",
+          "line": 68,
+          "end_line": 128
+        },
+        {
+          "path": "frida_code_mode/mcp.py",
+          "line": 600,
+          "end_line": 619
         }
       ]
     }
@@ -111,7 +173,7 @@
       "id": "mcp-session",
       "from": "mcp",
       "to": "session",
-      "label": "Start or reload"
+      "label": "Start, reload or close"
     },
     {
       "id": "session-transport",
@@ -123,24 +185,56 @@
       "id": "transport-agent",
       "from": "transport",
       "to": "agent",
-      "label": "Connect over Frida"
+      "label": "Carry script and config"
+    },
+    {
+      "id": "mcp-rpc",
+      "from": "mcp",
+      "to": "rpc",
+      "label": "Discover or invoke"
+    },
+    {
+      "id": "rpc-agent",
+      "from": "rpc",
+      "to": "agent",
+      "label": "Call fcmQuery via Frida"
+    },
+    {
+      "id": "agent-events",
+      "from": "agent",
+      "to": "events",
+      "label": "Emit send() via Frida"
+    },
+    {
+      "id": "events-mcp",
+      "from": "events",
+      "to": "mcp",
+      "label": "Collect or drain"
     }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "Host",
+      "title": "Lifecycle",
       "items": [
-        "The MCP controller compiles on the host and retains the session handle.",
-        "The session snapshots the active source and configuration for rollback."
+        "A managed session keeps its ID and PID through reload. A successful replacement or a rollback assigns a fresh script generation.",
+        "A reload with pending RPC returns busy. Startup verification can unload the candidate and reinstall the prior source and configuration."
       ]
     },
     {
       "dot": "emerald",
-      "title": "Target process",
+      "title": "Queries and telemetry",
       "items": [
-        "runHooks composes hooks in one bundle and selects a Java, ObjC, or direct install path.",
-        "Events sent from the agent are collected by CodeModeSession and returned to the caller."
+        "Discovery returns the active generation. Named queries require that generation and return a bounded JSON reply through Frida RPC to the caller.",
+        "send() telemetry is parsed and queued independently with the emitting generation. A valid agent_ready event enables query dispatch, while individual query prerequisites can still be pending."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Hook installation",
+      "items": [
+        "Early hooks run during script load. Deferred hooks use Java.perform, the ObjC main queue or the direct path.",
+        "agent_ready follows installer invocation, even when a sibling hook fails. Async installers settle independently. The Swift signal reports availability."
       ]
     }
   ]

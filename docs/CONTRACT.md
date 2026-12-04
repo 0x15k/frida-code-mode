@@ -76,6 +76,39 @@ MCP `use_frida` manages revisions, `call_export` returns query results, and
 `drain_session` consumes queued events. Keep the `session_id` until you close
 the session, and refresh the generation after a replacement.
 
+MCP event summaries include `dropped_events`, the cumulative number of
+events rejected by the session's full queue. It applies across reloads and
+drains for the same session. `truncated` reports whether `max_events` trimmed
+the current reply after collection. These fields describe different losses
+and can vary independently.
+
+When `close_session(kill_process=True)` closes a session but the process
+termination request fails, the response returns `ok: true`, `killed: false`,
+and `kill_error` with the failure details.
+
+### Python artifact and transport configuration
+
+- When loading a `CompiledAgent`, the session verifies its recorded SHA-256
+  against the file bytes before creating the script. A caller can also pass
+  `expected_sha256` when loading from a path. Reload verifies a compiled
+  replacement before unloading the current script.
+- `TransportConfig(use_iproxy=True, local_port=...)` with USB connects
+  to a loopback port already forwarded by the operator. The library also
+  supports direct USB, remote TCP and managed SSH forwarding.
+- `RunConfig.duration` sets the observation window. If `budget_seconds` is
+  supplied, elapsed setup time reduces the available observation window.
+  Blocking Frida and transport calls complete before the runner can apply
+  this cooperative deadline. A shortened window reports
+  `stats.termination_reason == "budget"`.
+- `RunConfig.max_events` defaults to 1,000 retained events, and
+  `max_event_bytes` defaults to 256 KiB per event's compact UTF-8 JSON
+  `data` payload. Pass `None` to disable an individual cap. Each
+  limit accepts zero. The runner keeps events in arrival order,
+  counting size rejections in `stats.oversized_events` and events read
+  after reaching the count cap in `stats.over_event_limit`.
+  `RunResult.error_count` includes runtime errors observed even when an
+  event is excluded from the retained output.
+
 ## Error taxonomy
 
 All errors derive from `FridaCodeModeError`. The top-level distinctions let a

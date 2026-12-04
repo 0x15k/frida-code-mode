@@ -59,7 +59,6 @@ def test_compile_success_hashes_output(tmp_path):
     (tmp_path / "a.ts").write_text("export const x = 1;")
 
     def runner(cmd, cwd):
-        # emulate frida-compile writing the output file
         out = Path(cmd[cmd.index("-o") + 1])
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("// compiled bytes")
@@ -155,12 +154,9 @@ def test_real_frida_compile_native_only(tmp_path):
     agent = comp.compile("examples/native-only.ts", out)
     text = agent.path.read_text()
     assert agent.size_bytes > 0
-    assert "_fcm" in text  # the attribution envelope is present
+    assert "_fcm" in text
     assert "findGlobalExportByName" in text  # Frida-17-correct symbol lookup
-    assert "ClassFactory" not in text  # native-only must NOT drag in the Java bridge
-
-
-# -- toolchain resolution and compile failure paths ------------------------
+    assert "ClassFactory" not in text
 
 
 def test_resolve_frida_compile_prefers_path_executable(tmp_path, monkeypatch):

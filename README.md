@@ -2,11 +2,11 @@
 
 **Code Mode for Frida 17** — write **TypeScript** instrumentation, compile it with `frida-compile`, run it on Android or iOS, and receive attributed telemetry. Persistent MCP sessions support live queries and hot reload. Android can provision or recover `frida-server`.
 
-Usable three ways: as an **AI Agent Plugin / MCP** (`use_frida` — modeled after `use_figma` and Playwright `run_code`), as a **human pentester CLI & live REPL** (`init` / `exec` / `repl`), or as a **Python SDK** embedded into DAST pipelines.
+Use it through an MCP client, the CLI and live REPL, or the Python SDK. Supply the target identifier and choose the transport for each run. Use it on devices and apps you are authorized to instrument.
 
 ## Device demos
 
-These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs intercept a library method, report its input and return value, then verify same-PID reload and rollback. See [what each run verified](docs/REAL_DEVICE_TESTING.md#recorded-mcp-checks).
+These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs intercept a library method, report its input and return value, then verify same-PID reload and rollback. See [the current release verification](docs/REAL_DEVICE_TESTING.md#verified-support-matrix).
 
 | Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
 |---|---|
@@ -14,20 +14,7 @@ These GIFs capture live MCP output from Secure Notes on an Android emulator and 
 
 ---
 
-## Why Code Mode instead of `frida-mcp`?
-
-| Capability | Classic `frida-mcp` / raw `frida` | `frida-code-mode` |
-|---|---|---|
-| **LLM / context surface** | 25–40 atomic tools dumping raw class/export lists into context | One `use_frida(code=...)` tool + inline filtering on-device + `max_events` cap |
-| **Frida 17 runtime bridges** | Raw `Java.perform(...)` throws `ReferenceError: Java is not defined` | Bundles `frida-java-bridge` / `frida-objc-bridge` once via `frida-compile -c` |
-| **Multi-hook Java safety** | Two bridge scripts in one process collide to **0 events** | Single-bundle `runHooks([...])` composition + per-hook `_fcm` attribution |
-| **Live iteration** | Re-spawns target or loses state on every change | Persistent `session_id` supports live queries and hot-reload in the **same PID** |
-| **Broken hook recovery** | Crashes session or tears down client (`CONNECTION_CLOSED`) | **Rollback** to the previous bundle after a detected startup error |
-| **`frida-server` drops** | Fails mid-session; requires manual `adb` restarts | Verified TCP port + `access="full"` round-trip probe + automatic recovery |
-
----
-
-## 3 Ways to Install & Use (30 Seconds)
+## Install and use
 
 ### 1. As an AI Agent Plugin or MCP Server (Claude Code, Antigravity, Cursor, Gemini CLI)
 
@@ -47,6 +34,7 @@ Once the package is published to PyPI, start the MCP server with `uvx`. Node.js 
 The bundled plugin manifests use the same PyPI command. To try a checkout before publication, build a wheel and point the MCP client at it:
 
 ```bash
+python -m pip install build
 python -m build
 uvx --from './dist/frida_code_mode-1.0.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
 ```
@@ -66,7 +54,7 @@ For live queries, register handlers in a full TypeScript entry and use
 
 ### 2. As a Human Pentester CLI & Live REPL
 
-Requirements: Python >= 3.10, `frida` 17.x, Node >= 18.
+Requirements: Python 3.10 or later, Frida 17.x, Node.js and npm. The development suite uses Node.js 24. The `devices` and `server` commands use Android's `adb`.
 
 ```bash
 # Install the CLI (isolated via uv or pipx, or pip install frida-code-mode)
@@ -74,15 +62,16 @@ uv tool install frida-code-mode
 
 # List devices & verify/auto-provision matching frida-server
 frida-code-mode devices
-frida-code-mode server --serial emulator-5554
+frida-code-mode server --serial "${DEVICE_SERIAL:?Set DEVICE_SERIAL to your device serial}"
 
-# One-liner Code Mode from the terminal (no project setup needed)
-frida-code-mode exec --package com.example.target --serial emulator-5554 --duration 6 \
+# Set TARGET_PACKAGE to the ID of your test app before running.
+frida-code-mode exec --package "${TARGET_PACKAGE:?Set TARGET_PACKAGE}" --serial "$DEVICE_SERIAL" --duration 6 \
   -c 'const p = Module.findGlobalExportByName("open"); if (p) Interceptor.attach(p, { onEnter(a) { t.hit({ path: a[0].readUtf8String() }); } });'
 
 # Or scaffold a full TypeScript hook project and iterate with hot-reload + rollback
 frida-code-mode init ./my-hooks --install
-frida-code-mode repl ./my-hooks/src/index.ts --package com.example.target --serial emulator-5554
+frida-code-mode repl src/index.ts --project ./my-hooks \
+  --package "$TARGET_PACKAGE" --serial "$DEVICE_SERIAL"
 ```
 
 `run` and `exec` write attributed NDJSON to `stdout` after the observation window and a summary, including the error count, to `stderr`. They exit with status 1 if the agent reports a hook or Frida error. The REPL emits events live and restores the previous revision when Frida reports an error during the two-second startup window. Pass the target explicitly with `--package`.
@@ -94,6 +83,7 @@ Install `pip install frida-code-mode` in your backend, then integrate in ~50 lin
 See [`docs/INTEGRATING.md`](docs/INTEGRATING.md) for the full adapter pattern and examples.
 
 ```python
+import os
 from pathlib import Path
 from frida_code_mode import (
     CodeModeRunner,
@@ -110,7 +100,7 @@ agent = runner.compile("src/index.ts", "build/agent.js")
 result = runner.run(
     RunConfig(
         target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
-        transport=TransportConfig(kind=TransportKind.USB, serial="emulator-5554"),
+        transport=TransportConfig(kind=TransportKind.USB, serial=os.environ.get("DEVICE_SERIAL")),
         duration=8.0,
         hooks=("native-open",),
     ),
@@ -144,7 +134,7 @@ Every runtime-emitted message carries a reserved `_fcm` envelope:
 }
 ```
 
-The Python side parses this into `HookEvent` (`kind`, `hook`, `seq`, `agent_ts`, `source`, `data`). Hand-written `send(payload)` calls without `_fcm` are captured verbatim as `kind="raw"`.
+The Python side parses this into `HookEvent`, which includes the hook ID, source and host-issued script generation. Hand-written `send(payload)` calls without `_fcm` arrive as `kind="raw"`.
 
 **Black-box by design.** The library never reads private app sandboxes or fixture tokens. A patched API call is telemetry, not a vulnerability verdict — verdicts belong to the caller.
 
@@ -187,6 +177,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 Real-device validation steps: [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md).
 
 Stable public contract (the `_fcm` envelope, event/error vocabulary, query semantics): [`docs/CONTRACT.md`](docs/CONTRACT.md).
+
+For vulnerability reports, see the [security policy](SECURITY.md).
 
 ## License
 

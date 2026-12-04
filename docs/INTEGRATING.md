@@ -26,6 +26,14 @@ Exposed primitives:
 - `list_devices()` / `ensure_server()`
 - Resource `skill://frida-code-mode/frida-use/SKILL.md`
 
+### Compose multiple hooks
+
+Export each hook from its own TypeScript file and register them in one entry
+point with `runHooks([hookA, hookB])`. Import each required bridge once in that
+entry. Use one managed MCP session per target. In the CLI, repeat
+`--hook <id>` to select deferred hooks. In MCP, pass their IDs in `hooks`.
+Early hooks run during script load and always install.
+
 ### Query a live bundle
 
 After scaffolding a project with `frida-code-mode init ./my-hooks --install`,
@@ -144,6 +152,7 @@ Notes for existing Frida 16 -> 17 hooks:
 If your project does **not** manage `adb`, SSH tunnels, or `frida-server`, let `CodeModeRunner` own the full stack:
 
 ```python
+import os
 from pathlib import Path
 from frida_code_mode import (
     CodeModeRunner,
@@ -173,7 +182,7 @@ agent = runner.compile(entry, workspace / "build" / f"{entry.stem}.js")
 result = runner.run(
     RunConfig(
         target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
-        transport=TransportConfig(kind=TransportKind.USB, serial="emulator-5554"),
+        transport=TransportConfig(kind=TransportKind.USB, serial=os.environ.get("DEVICE_SERIAL")),
         duration=8.0,
     ),
     agent,
@@ -182,4 +191,8 @@ for hit in result.hits():
     print(hit.hook, hit.data)
 ```
 
-For remote emulators or physical iOS devices over `iproxy`/SSH, switch `TransportConfig` to `TransportKind.REMOTE` or `TransportKind.SSH` (`ensure_server=False` on iOS).
+For remote endpoints, use `TransportKind.REMOTE` for direct TCP or
+`TransportKind.SSH` for a managed forward. To use an existing local
+`iproxy` forward, pass `TransportConfig(use_iproxy=True, local_port=...)`
+with the forwarded port. On iOS, select `Platform.IOS` and set
+`ensure_server=False`.

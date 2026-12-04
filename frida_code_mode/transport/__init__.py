@@ -25,11 +25,11 @@ __all__ = [
 def build_transport(config: TransportConfig, *, frida_module: Any | None = None) -> Transport:
     """Construct the transport a `TransportConfig` describes.
 
-    USB with `use_iproxy` is treated as an SSH-less loopback endpoint
-    (`iproxy` is the operator's job to run, or a future transport); here we
-    reach the already-forwarded endpoint directly.
+    USB with `use_iproxy` connects to the operator's existing loopback forward.
     """
     if config.kind == TransportKind.USB:
+        if config.use_iproxy:
+            return RemoteTransport(port=config.local_port, frida_module=frida_module)
         return LocalUsbTransport(serial=config.serial, frida_module=frida_module)
     if config.kind == TransportKind.REMOTE:
         return RemoteTransport(

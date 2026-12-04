@@ -31,6 +31,24 @@ def test_run_config_defaults_are_target_free():
     assert cfg.ensure_server is True
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("duration", -1),
+        ("duration", float("inf")),
+        ("budget_seconds", -1),
+        ("budget_seconds", float("nan")),
+        ("max_events", -1),
+        ("max_events", True),
+        ("max_event_bytes", 1.5),
+    ],
+)
+def test_run_config_rejects_invalid_limits(field, value):
+    target = TargetConfig(platform=Platform.ANDROID, package="com.example.target")
+    with pytest.raises(ValueError, match=field):
+        RunConfig(target=target, **{field: value})
+
+
 def test_transport_config_remote_defaults():
     tc = TransportConfig(kind=TransportKind.REMOTE, host="1.2.3.4", remote_port=12345)
     assert tc.host == "1.2.3.4" and tc.remote_port == 12345

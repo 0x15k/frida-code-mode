@@ -8,6 +8,7 @@ without editing its source.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -62,7 +63,7 @@ class TransportConfig:
     ssh_port: int = 22
     strict_host_key_checking: str = "yes"
     connect_timeout_seconds: int = 10
-    #: SSH/USB: use `iproxy` instead of a native USB attach when needed.
+    #: USB: connect to an existing iproxy forward on the loopback local_port.
     use_iproxy: bool = False
 
 
@@ -80,13 +81,25 @@ class RunConfig:
     #: Opaque per-run config posted to the agent after load. Keep secrets and
     #: assessed-app values here, never compiled into the artifact.
     agent_config: dict[str, Any] = field(default_factory=dict)
-    #: Cooperative evidence/time bounds.
+    #: Cooperative host budget including setup time. None disables this limit.
     budget_seconds: float | None = None
-    max_events: int = 1000
-    max_event_bytes: int = 256 * 1024
+    #: Retained event count and UTF-8 JSON payload bytes per event. None disables each cap.
+    max_events: int | None = 1000
+    max_event_bytes: int | None = 256 * 1024
     #: If set, the compiled agent's sha256 must match this before it is loaded.
     expected_sha256: str | None = None
     #: Android: ensure a matching frida-server is running before the run.
     ensure_server: bool = True
     #: Pin a frida-server version (defaults to the host's frida version).
     frida_version: str | None = None
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.duration) or self.duration < 0:
+            raise ValueError("duration must be finite and nonnegative")
+        if self.budget_seconds is not None and (
+            not math.isfinite(self.budget_seconds) or self.budget_seconds < 0
+        ):
+            raise ValueError("budget_seconds must be finite and nonnegative")
+        for name, limit in (("max_events", self.max_events), ("max_event_bytes", self.max_event_bytes)):
+            if limit is not None and (type(limit) is not int or limit < 0):
+                raise ValueError(f"{name} must be a nonnegative integer or None")

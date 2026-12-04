@@ -23,7 +23,6 @@ def test_fcm_hook_hit_is_attributed():
     assert event.source == "agent0"
     assert event.generation == "host-generation"
     assert event.agent_ts == 1700000000.0  # ms -> s
-    # the reserved envelope key is stripped from the exposed data
     assert "_fcm" not in event.data
     assert event.data == {"api": "libc.open", "path": "/system/lib/libc.so"}
 

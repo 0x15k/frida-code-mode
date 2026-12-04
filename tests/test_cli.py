@@ -324,6 +324,22 @@ def test_cli_returns_failure_and_preserves_output_on_agent_error(
     assert summary["hits"] == 0
 
 
+def test_cli_reports_an_observed_error_even_if_no_event_was_retained(capsys):
+    result = RunResult(
+        package="com.example.target",
+        agent_sha256=None,
+        stats=SessionStats(over_event_limit=1),
+        _observed_errors=1,
+    )
+    assert cli._report_run(result) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    summary = json.loads(captured.err)
+    assert summary["errors"] == 1
+    assert summary["events"] == 0
+    assert summary["stats"]["over_event_limit"] == 1
+
+
 def test_repl_watches_project_relative_entry_and_reports_startup_failure(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     project = tmp_path.resolve() / "hooks"

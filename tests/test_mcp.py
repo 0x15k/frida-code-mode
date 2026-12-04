@@ -53,13 +53,14 @@ def test_run_config_defaults_to_usb_transport():
     assert config.target.package == _TARGET
     assert config.target.spawn is True
     assert config.ensure_server is True
+    assert config.max_events is None and config.max_event_bytes is None
 
 
 def test_run_config_builds_remote_transport():
-    config = _run_config(package=_TARGET, transport="remote", host="10.0.0.5", remote_port=27999)
+    config = _run_config(package=_TARGET, transport="remote", host="192.0.2.10", remote_port=27999)
 
     assert config.transport.kind is TransportKind.REMOTE
-    assert config.transport.host == "10.0.0.5"
+    assert config.transport.host == "192.0.2.10"
     assert config.transport.remote_port == 27999
 
 
@@ -227,7 +228,7 @@ def test_use_frida_oneshot_truncates_max_events(tmp_path):
                 package=config.target.package,
                 agent_sha256="abc123",
                 events=events,
-                stats=SessionStats(events=5, termination_reason="timeout"),
+                stats=SessionStats(events=5, dropped=3, termination_reason="timeout"),
             )
 
     ctrl = McpController(
@@ -244,10 +245,53 @@ def test_use_frida_oneshot_truncates_max_events(tmp_path):
     assert res["ok"] is True
     assert res["generation"] is None and res["session_id"] is None
     assert res["total_events"] == 5
+    assert res["dropped_events"] == 3
     assert res["truncated"] is True
     assert len(res["events"]) == 2
     assert res["hits"] == 5
     assert res["hits_by_hook"] == {"inline": 5}
+
+
+def test_managed_session_reports_cumulative_queue_drops(tmp_path):
+    emissions = [{"type": "send", "payload": {"i": i}} for i in range(2)]
+    device = FakeDevice(scripts=[
+        FakeScript("// initial", emissions=emissions),
+        FakeScript("// reload", emissions=emissions),
+        FakeScript("// rejected", emissions=[
+            {"type": "error", "description": "startup failed"}, emissions[0],
+        ]),
+        FakeScript("// rollback"),
+    ])
+    transport = _FakeTransport(device)
+    ctrl = McpController(
+        workspace_fn=lambda: tmp_path,
+        compiler_factory=lambda p: _FakeCompiler(p),
+        transport_factory=lambda cfg: transport,
+        session_factory=lambda *args, **kwargs: CodeModeSession(*args, max_queue=1, **kwargs),
+    )
+    started = ctrl.use_frida(
+        package=_TARGET, description="start", code="t.hit({});", keep_alive=True,
+        ensure_server=False, duration=0.02,
+    )
+    sid = started["session_id"]
+    assert started["ok"] is True
+    assert (started["total_events"], started["dropped_events"], started["truncated"]) == (1, 1, False)
+
+    reloaded = ctrl.use_frida(
+        session_id=sid, description="reload", code="t.hit({});", duration=0.02, max_events=0,
+    )
+    assert reloaded["ok"] is True
+    assert (reloaded["total_events"], reloaded["dropped_events"], reloaded["truncated"]) == (1, 2, True)
+
+    rejected = ctrl.use_frida(
+        session_id=sid, description="reject", code="t.hit({});", duration=0.02,
+    )
+    assert rejected["ok"] is False and rejected["rolled_back"] is True
+    assert (rejected["total_events"], rejected["dropped_events"], rejected["truncated"]) == (1, 3, False)
+
+    drained = ctrl.drain_session(sid, duration=0.02)
+    assert (drained["total_events"], drained["dropped_events"], drained["truncated"]) == (0, 3, False)
+    assert ctrl.close_session(sid)["ok"] is True
 
 
 def test_use_frida_keep_alive_hot_reload_rollback_drain_and_close(tmp_path):
@@ -318,7 +362,7 @@ def test_use_frida_keep_alive_hot_reload_rollback_drain_and_close(tmp_path):
     )
     assert r2["ok"] is True and r2["reloaded"] is True and r2["pid"] == 7777
     assert r2["events"][0]["data"] == {"n": 2}
-    assert len(device.spawned) == 1  # never respawned
+    assert len(device.spawned) == 1
 
     r3 = ctrl.use_frida(
         session_id=sid,
@@ -593,9 +637,6 @@ def test_mcp_generation_survives_compile_failure_and_changes_on_rollback(tmp_pat
     assert ctrl.close_session(sid)["ok"] is True
 
 
-# -- mcp: factories, workspace resolution, and controller failure paths -----
-
-
 def test_load_frida_use_skill_falls_back_when_bundled_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_module, "_BUNDLED_SKILL_PATH", tmp_path / "absent" / "frida_use.md")
     monkeypatch.setattr(mcp_module, "__file__", str(tmp_path / "frida_code_mode" / "mcp.py"))
@@ -806,7 +847,7 @@ def test_drain_unknown_session_is_error(tmp_path):
     assert res["ok"] is False and "Unknown session_id" in res["error"]
 
 
-def test_close_session_swallows_kill_error(tmp_path):
+def test_close_session_reports_kill_failure_and_still_closes(tmp_path):
     class _KillBoom(FakeDevice):
         def kill(self, pid):
             raise RuntimeError("kill failed")
@@ -824,4 +865,7 @@ def test_close_session_swallows_kill_error(tmp_path):
         ensure_server=False, duration=0.02,
     )
     closed = ctrl.close_session(started["session_id"], kill_process=True)
-    assert closed["ok"] is True and closed["killed"] is True
+    assert closed["ok"] is True and closed["killed"] is False
+    assert closed["kill_error"] == "kill failed"
+    assert closed["closed"] == started["session_id"]
+    assert transport.stopped and device._session.detached

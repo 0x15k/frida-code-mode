@@ -1,13 +1,4 @@
-/**
- * Unit tests for the frida-code-mode agent runtime.
- *
- * The runtime relies on Frida's ambient globals (`send`, `recv`, `setTimeout`),
- * so each test installs lightweight stubs that capture what the runtime emits
- * and let the test drive the deferred-install timing deterministically. No
- * device or Frida process is involved.
- *
- * Run with: node --test  (Node >= 23 strips the TypeScript types natively).
- */
+/** Device-free runtime tests. Run with npm test from the agent workspace. */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -79,7 +70,6 @@ test("emit wraps every payload in an _fcm envelope with a monotonic seq", () => 
     assert.equal(env.sent[0].api, "open");
     assert.equal(typeof first.seq, "number");
     assert.equal(typeof first.ts, "number");
-    // Monotonic: the second event's seq is strictly greater than the first's.
     assert.ok((envelopeOf(env.sent[1]).seq as number) > (first.seq as number));
   } finally {
     env.restore();
@@ -103,7 +93,6 @@ test("each Telemetry method maps to its envelope kind", () => {
       "log",
       "custom",
     ]);
-    // error carries its message in the payload body.
     const errMsg = env.sent[2];
     assert.equal(errMsg.message, "boom");
     assert.equal(errMsg.detail, 1);
@@ -156,7 +145,7 @@ test("deferred hooks install on start and agent_ready reports both sets", () => 
     const deferred = defineHook("deferred", (t) => t.installed());
 
     runHooks([early, deferred]);
-    env.timers.forEach((fire) => fire()); // the setTimeout fallback → start()
+    env.timers.forEach((fire) => fire());
 
     assert.deepEqual(kindsOf(env), ["hook_installed", "hook_installed", "agent_ready"]);
     const ready = env.sent[2];
@@ -313,7 +302,6 @@ test("a declared but unavailable Swift bridge emits one actionable log before in
     runHooks([hook], { swift: { available: false } });
     env.timers.forEach((fire) => fire());
 
-    // The warning is agent-level and precedes the deferred hook install.
     assert.deepEqual(kindsOf(env), ["log", "hook_installed", "agent_ready"]);
     const warn = env.sent[0];
     assert.equal(envelopeOf(warn).hook, null);
@@ -371,7 +359,7 @@ test("start() is idempotent across config and the timer fallback", () => {
 
     runHooks([hook]);
     env.recvHandlers["fcm:config"]({ payload: {} });
-    env.timers.forEach((fire) => fire()); // must not install a second time
+    env.timers.forEach((fire) => fire());
 
     const installs = kindsOf(env).filter((k) => k === "hook_installed");
     const readies = kindsOf(env).filter((k) => k === "agent_ready");
