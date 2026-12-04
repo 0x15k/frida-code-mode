@@ -1,5 +1,7 @@
 # frida-code-mode
 
+[English](README.md) · [Español](README.es.md)
+
 Write **TypeScript** instrumentation for **Frida 17**, compile it into a single bundle with `frida-compile`, and run it on Android or iOS with attributed telemetry, live RPC queries, and same-PID hot reload with automatic rollback.
 
 - **Frida 17 ready**: bundles `frida-java-bridge`, `frida-objc-bridge`, and `frida-swift-bridge` once per agent, catching removed GumJS APIs at compile time.
@@ -52,7 +54,8 @@ Add `-s user` to make it available in every project, or `-s project` to write a 
 | `drain_session` | Read queued `HookEvent` observations after manual or automated app interaction |
 | `close_session` | Detach from the target and release the session (`kill_process=True` terminates the app) |
 | `list_sessions` | List open sessions with `pid`, `generation`, and `agent_sha256` |
-| `list_devices` / `ensure_server` | Inspect Android devices, provision Android, or verify and optionally provision iOS over SSH |
+| `list_devices` | Inspect Android devices and their frida-server status |
+| `ensure_server` | Provision Android over ADB or [verify and optionally provision iOS over SSH](#ios-and-remote-transports) |
 
 </details>
 
@@ -146,13 +149,19 @@ Saving changes under `src/` recompiles and reloads the bundle into the running p
 
 ### iOS and remote transports
 
+The iOS SSH verification and provisioning commands below require the source
+checkout. PyPI's `1.0.0` release predates these commands. To use them now, run
+`python -m pip install -e ".[mcp]"` from the repository in your virtual
+environment. For MCP, point your client to that environment's
+`frida-code-mode-mcp` executable.
+
 ```bash
 # iOS over USB
 frida-code-mode run src/ios_probe.ts --platform ios --package com.mobilehackinglab.No-Escape
 
-# iOS or jailbroken device over SSH port forwarding
+# iOS over SSH with server verification before the run
 frida-code-mode run src/ios_probe.ts --platform ios --package com.mobilehackinglab.No-Escape \
-  --transport ssh --host 192.168.1.50 --ssh-user mobile
+  --transport ssh --host 192.168.1.50 --verify-ios
 
 # Remote frida-server over TCP (e.g. adb forward tcp:27042 tcp:27042)
 frida-code-mode run src/index.ts --package com.mobilehackinglab.securenotes \
@@ -330,7 +339,9 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 
 ![Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.](https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture-dark.gif)
 
-The map shows ADB-based provisioning for managed Android runs and the two iOS paths: connect to an existing server by default, or explicitly provision it over SSH.
+Managed Android runs can provision frida-server over ADB. iOS runs connect to
+the operator-managed server by default. SSH supports an optional pre-run
+check and explicit provisioning.
 
 > [Light SVG](docs/assets/architecture.svg) · [Dark SVG](docs/assets/architecture-dark.svg) · [Light MP4](docs/assets/architecture.mp4) · [Dark MP4](docs/assets/architecture-dark.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
 
@@ -342,7 +353,7 @@ frida_code_mode/
   config.py          RunConfig / TargetConfig / TransportConfig
   transport/         USB, remote TCP, SSH forward, and iproxy transports
   android/           Injectable adb wrapper + frida-server provisioning & recovery
-  ios/               Opt-in frida-server provisioning over root SSH
+  ios/               Read-only SSH verification and opt-in root provisioning
   session.py         spawn/attach -> load -> stream -> reload -> call_export -> detach
   runner.py          One-shot orchestration with cooperative budget & retention caps
   repl.py            File watcher -> recompile -> hot-reload with rollback
