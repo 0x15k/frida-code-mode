@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,16 @@ from frida_code_mode.compiler import CompiledAgent, HookCompiler, _resolve_frida
 from frida_code_mode.errors import CompilationError, ToolchainNotFoundError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
+
+
+def test_default_compiler_runner_captures_diagnostics(tmp_path):
+    result = compiler_module._default_runner(
+        [sys.executable, "-c", "import sys; print('diagnostic', file=sys.stderr); sys.exit(2)"],
+        tmp_path,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.strip() == "diagnostic"
 
 
 def test_resolver_missing_toolchain(tmp_path):
