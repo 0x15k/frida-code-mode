@@ -79,7 +79,7 @@ managed npm cache + inline-snippet wrapper), `compiler.py` (`frida-compile`
 wrapper with sha256), `events.py` (`_fcm` → `HookEvent`), `config.py` (Run/
 Target/Transport configs), `transport/` (USB, remote TCP, SSH forward, iproxy),
 `android/` (injectable adb wrapper + frida-server provisioning/recovery),
-`ios/` (opt-in frida `.deb` install over root SSH), `server_assets.py`
+`ios/` (read-only frida-server verification over SSH and opt-in root provisioning), `server_assets.py`
 (version resolution + release download cache shared by both provisioners),
 `_query.py` (JSON boundary validation for `call_export`), `session.py` (spawn/attach → load → stream → reload → call_export → detach),
 `runner.py` (one-shot orchestration with budget/retention caps), `repl.py`
@@ -97,9 +97,12 @@ sides together.
 **Device requirements.** Android: `adb` on PATH + rooted device; `ensure_server`
 provisions/version-matches `frida-server` automatically. iOS: jailbroken device
 with frida-server over USB (usbmux) or SSH; `iproxy` for USB forwards. No adb.
-iOS provisioning is opt-in only (`run --provision-ios`, `server --platform ios
---host …`, or `ensure_server(platform="ios", …)` over MCP) and needs root SSH
-(rootless `/var/jb` layouts supported).
+Install `re.frida.server` from build.frida.re in Sileo or Cydia. The
+standalone iOS server command and MCP tool verify over SSH as `mobile` by
+default. Use `--verify-ios` or `verify_ios=True` to verify before a run.
+Provisioning requires root SSH and an explicit `--install`, `install=True`,
+or `--provision-ios` / `provision_ios=True` for runs. Both rootful and
+`/var/jb` rootless bootstraps are supported.
 
 ## Conventions
 
