@@ -113,8 +113,8 @@ API-31 emulator.
 | Environment | Status | Evidence |
 |---|---|---|
 | Local unit suite (Python 3.13) | ✅ | 216 passed, 97.51% coverage (gate ≥95%) |
-| CI unit suite (Python 3.12) | ✅ | `ci.yml` Python job: ruff + pytest + coverage gate |
-| Python 3.10 floor | ⏳ | declared in `pyproject` (`requires-python >=3.10`); CI matrix entry pending |
+| CI unit suite (Python 3.10 + 3.12) | ✅ | `ci.yml` Python job runs a `[3.10, 3.12]` matrix: ruff + pytest + coverage gate |
+| Python 3.10 floor | ✅ (CI) | enforced by the 3.10 CI leg; package uses no 3.11+ runtime features (no `tomllib`/`match`/`except*`). Not run on a local 3.10 interpreter. |
 
 ## Recorded MCP checks
 
