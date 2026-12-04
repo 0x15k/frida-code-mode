@@ -471,3 +471,59 @@ def test_ssh_transport_reports_exit_without_an_error_stream():
     with pytest.raises(TransportError, match="^ssh forward exited before Frida connected$"):
         transport.start()
     assert transport.status().state == TransportState.FAILED
+
+
+def test_ssh_commands_and_legacy_scp_use_the_same_host_key_policy(tmp_path):
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=" 0\n", stderr=""))
+    transport = SshForwardTransport(
+        host="[2001:db8::1]", ssh_user="root", ssh_port=2200,
+        strict_host_key_checking="accept-new", run=run,
+    )
+
+    uid = transport.run_remote("id -u")
+    transport.copy_to(tmp_path / "file.deb", "/var/tmp/file with spaces.deb")
+
+    ssh, scp = (call.args[0] for call in run.call_args_list)
+    assert ssh[-4:] == ["2200", "--", "root@2001:db8::1", "id -u"]
+    assert scp[-5:] == [
+        "-P", "2200", "--", str(tmp_path / "file.deb"),
+        "root@[2001:db8::1]:'/var/tmp/file with spaces.deb'",
+    ]
+    for command in (ssh, scp):
+        assert "StrictHostKeyChecking=accept-new" in command
+        assert "BatchMode=yes" in command
+    assert uid == "0"
+
+
+@pytest.mark.parametrize("error", [OSError("no ssh"), subprocess.TimeoutExpired("ssh", 30)])
+def test_ssh_wraps_subprocess_start_and_timeout_failures(error):
+    transport = SshForwardTransport(host="device.local", run=Mock(side_effect=error))
+
+    with pytest.raises(TransportError, match="Could not run ssh") as raised:
+        transport.run_remote("id -u")
+
+    assert raised.value.__cause__ is error
+
+
+def test_ssh_reports_remote_command_failure():
+    run = Mock(return_value=subprocess.CompletedProcess([], 255, stdout="", stderr=" denied\n"))
+    transport = SshForwardTransport(host="device.local", run=run)
+
+    with pytest.raises(TransportError, match="ssh exited 255: denied"):
+        transport.run_remote("id -u")
+
+
+def test_owned_ssh_forward_skips_adoption_of_existing_listener():
+    proc = _Proc()
+    popen = Mock(return_value=proc)
+    binding = Mock()
+    binding.get_device_manager.return_value.add_remote_device.return_value = _Dev()
+    transport = SshForwardTransport(
+        host="device.local", popen=popen, frida_module=binding, adopt_existing=False
+    )
+
+    transport.start()
+    transport.stop()
+
+    popen.assert_called_once()
+    assert proc.terminated

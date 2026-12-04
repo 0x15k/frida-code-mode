@@ -30,8 +30,9 @@ from .config import (
     TransportConfig,
     TransportKind,
 )
-from .errors import FridaCodeModeError
+from .errors import FridaCodeModeError, FridaServerError
 from .events import HookEvent
+from .ios import ensure_ios_server
 from .workspace import ensure_managed_workspace, prepare_inline_source, scaffold_workspace
 
 if TYPE_CHECKING:
@@ -105,10 +106,15 @@ def _cmd_devices(args: argparse.Namespace) -> int:
 
 
 def _cmd_server(args: argparse.Namespace) -> int:
-    from .android import AdbClient, FridaServerManager
+    if args.platform == Platform.IOS:
+        if not args.host:
+            raise FridaServerError("server --platform ios requires --host")
+        status = ensure_ios_server(_transport_from_args(args), version=args.version, force=args.force)
+    else:
+        from .android import AdbClient, FridaServerManager
 
-    manager = FridaServerManager(AdbClient(args.serial))
-    status = manager.ensure(version=args.version, force=args.force)
+        manager = FridaServerManager(AdbClient(args.serial))
+        status = manager.ensure(version=args.version, force=args.force)
     print(f"frida-server ready: version={status.version} running={status.running}")
     return 0
 
@@ -146,6 +152,7 @@ def _build_run_config(args: argparse.Namespace) -> RunConfig:
         agent_config=agent_config,
         ensure_server=not args.no_server,
         frida_version=args.frida_version,
+        provision_ios=args.provision_ios,
     )
 
 
@@ -229,6 +236,8 @@ def _cmd_repl(args: argparse.Namespace) -> int:
     compiler = HookCompiler(project)
     entry = compiler.resolve_entry(args.entry, must_exist=False)
     config = _build_run_config(args)
+    if config.target.platform == Platform.IOS and config.provision_ios:
+        ensure_ios_server(config.transport, version=config.frida_version)
     transport = build_transport(config.transport)
     transport.start()
     try:
@@ -257,6 +266,16 @@ def _cmd_repl(args: argparse.Namespace) -> int:
         transport.stop()
 
 
+def _add_ssh_options(
+    p: argparse.ArgumentParser, *, host: str | None = "127.0.0.1", user: str = "mobile"
+) -> None:
+    p.add_argument("--host", default=host, help="Remote/SSH host")
+    p.add_argument("--remote-port", type=int, default=27042)
+    p.add_argument("--local-port", type=int, default=27042)
+    p.add_argument("--ssh-user", default=user)
+    p.add_argument("--ssh-port", type=int, default=22)
+
+
 def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--platform", choices=[x.value for x in Platform], default=Platform.ANDROID.value)
     p.add_argument("--package", required=True, help="Target package name / bundle id")
@@ -267,12 +286,10 @@ def _add_run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--agent-config", default=None, help="JSON object posted to the agent at load")
     p.add_argument("--transport", choices=[x.value for x in TransportKind], default=TransportKind.USB.value)
     p.add_argument("--serial", default=None, help="Device serial (USB)")
-    p.add_argument("--host", default="127.0.0.1", help="Remote/SSH host")
-    p.add_argument("--remote-port", type=int, default=27042)
-    p.add_argument("--local-port", type=int, default=27042)
-    p.add_argument("--ssh-user", default="mobile")
-    p.add_argument("--ssh-port", type=int, default=22)
-    p.add_argument("--no-server", action="store_true", help="Skip frida-server provisioning")
+    _add_ssh_options(p)
+    server = p.add_mutually_exclusive_group()
+    server.add_argument("--no-server", action="store_true", help="Skip frida-server provisioning")
+    server.add_argument("--provision-ios", action="store_true", help="Provision iOS over root SSH")
     p.add_argument("--frida-version", default=None, help="Pin frida-server version")
     p.add_argument("--project", default=None, help="Agent project dir (default: ./agent)")
     p.add_argument("--output", default=None, help="Compiled agent output path")
@@ -300,7 +317,9 @@ def build_parser() -> argparse.ArgumentParser:
     server.add_argument("--serial", default=None)
     server.add_argument("--version", default=None)
     server.add_argument("--force", action="store_true")
-    server.set_defaults(func=_cmd_server)
+    server.add_argument("--platform", choices=[x.value for x in Platform], default=Platform.ANDROID.value)
+    _add_ssh_options(server, host=None, user="root")
+    server.set_defaults(func=_cmd_server, transport=TransportKind.SSH.value)
 
     init_p = sub.add_parser("init", help="Scaffold a Frida 17 TypeScript hook workspace")
     init_p.add_argument("directory", nargs="?", default="frida-agent")

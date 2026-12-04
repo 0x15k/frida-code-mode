@@ -8,6 +8,7 @@ from urllib.error import URLError
 import pytest
 
 import frida_code_mode.android.server as server_module
+import frida_code_mode.server_assets as assets
 from frida_code_mode.android.adb import AdbClient
 from frida_code_mode.android.server import (
     FridaServerManager,
@@ -220,7 +221,7 @@ class _Resp:
 
 def test_latest_frida_version_parses_release_tag(monkeypatch):
     monkeypatch.setattr(
-        server_module.urllib.request,
+        assets.urllib.request,
         "urlopen",
         lambda request, timeout=None: _Resp(b'{"tag_name": "17.5.1"}'),
     )
@@ -229,7 +230,7 @@ def test_latest_frida_version_parses_release_tag(monkeypatch):
 
 def test_latest_frida_version_rejects_unexpected_tag(monkeypatch):
     monkeypatch.setattr(
-        server_module.urllib.request,
+        assets.urllib.request,
         "urlopen",
         lambda request, timeout=None: _Resp(b'{"tag_name": "nightly"}'),
     )
@@ -251,7 +252,7 @@ def test_default_fetch_returns_cached_binary(tmp_path):
 def test_default_fetch_downloads_decompresses_and_caches(tmp_path, monkeypatch):
     payload = b"\x7fELF-frida-server-binary"
     monkeypatch.setattr(
-        server_module.urllib.request,
+        assets.urllib.request,
         "urlopen",
         lambda request, timeout=None: _Resp(lzma.compress(payload)),
     )
@@ -364,9 +365,9 @@ def test_stopping_a_stubborn_server_does_not_poll_forever(monkeypatch):
 
 
 def test_host_version_falls_back_to_release_when_binding_metadata_is_absent(monkeypatch):
-    metadata = server_module.importlib_metadata
+    metadata = assets.importlib_metadata
     monkeypatch.setattr(metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida")))
-    monkeypatch.setattr(server_module, "latest_frida_version", lambda: "17.2.0")
+    monkeypatch.setattr(assets, "latest_frida_version", lambda: "17.2.0")
 
     assert resolve_target_version() == "17.2.0"
 
@@ -376,7 +377,7 @@ def test_server_fetch_reports_source_failures(operation, tmp_path, monkeypatch):
     request = Mock(return_value=_Resp(b"invalid compressed binary"))
     if operation != "decompress":
         request.side_effect = URLError("fixture connection failed")
-    monkeypatch.setattr(server_module.urllib.request, "urlopen", request)
+    monkeypatch.setattr(assets.urllib.request, "urlopen", request)
 
     if operation == "lookup":
         with pytest.raises(FridaServerError, match="Could not resolve latest frida version"):

@@ -86,6 +86,37 @@ When `close_session(kill_process=True)` closes a session but the process
 termination request fails, the response returns `ok: true`, `killed: false`,
 and `kill_error` with the failure details.
 
+### Optional iOS frida-server provisioning
+
+iOS runs use an operator-managed frida-server by default. To provision one
+explicitly, use `server --platform ios --host HOST` in the CLI or
+`ensure_server(platform="ios", host=HOST)` in MCP. These standalone entry
+points default to SSH user `root`, support `version` and `force`, and the MCP
+tool returns the existing `installed`, `running` and `version` fields.
+Calls without a platform retain Android adb behavior.
+
+For setup as part of a run, use `RunConfig(provision_ios=True, ...)` with
+`TransportConfig(kind=TransportKind.SSH, ssh_user="root", host=...)`, the
+CLI's `--provision-ios` flag with root SSH options, or `provision_ios=true`
+in MCP `use_frida` and `run_hook`. The Android `ensure_server` setting
+continues to control Android provisioning.
+
+The provisioner requires a jailbroken device with a UID 0 SSH account, key
+authentication and a bootstrap with `dpkg` and launchd. It detects the
+standard rootless bootstrap at `/var/jb` and selects Frida's
+`iphoneos-arm64` package. For rootful bootstraps it uses Frida's
+`iphoneos-arm` package. These are upstream package architecture names.
+The release package installs the server under `/usr/sbin` or
+`/var/jb/usr/sbin`, along with its companion library and launch daemon.
+The provisioner uses the requested version or the installed Python Frida
+version, falling back to the latest upstream release if metadata is absent.
+The release must publish the corresponding iOS package.
+
+The server listens on device port 27042. Provisioning verifies a real Frida
+request through an owned SSH forward and releases that forward after the
+check. Use an available local forwarding port. A mismatched running server
+requires an explicit standalone force request before replacement.
+
 ### Python artifact and transport configuration
 
 - When loading a `CompiledAgent`, the session verifies its recorded SHA-256

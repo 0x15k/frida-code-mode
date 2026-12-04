@@ -20,28 +20,29 @@ target app — it manages the *environment*, not the assessment.
 
 from __future__ import annotations
 
-import lzma
-import re
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
 
 from ..errors import FridaServerError, FridaServerUnavailable
+from ..server_assets import (
+    VERSION_RE,
+    FridaServerStatus,
+    fetch_release_asset,
+)
+from ..server_assets import (
+    host_frida_version as host_frida_version,
+)
+from ..server_assets import (
+    latest_frida_version as latest_frida_version,
+)
+from ..server_assets import (
+    resolve_target_version as resolve_target_version,
+)
 from .adb import AdbClient
 
 REMOTE_PATH = "/data/local/tmp/frida-server"
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
-_GITHUB_LATEST = "https://api.github.com/repos/frida/frida/releases/latest"
-_ASSET_URL = (
-    "https://github.com/frida/frida/releases/download/"
-    "{version}/frida-server-{version}-android-{arch}.xz"
-)
-
 _ABI_TO_ARCH = {
     "x86_64": "x86_64",
     "x86": "x86",
@@ -55,45 +56,6 @@ _ABI_TO_ARCH = {
 ProtocolProbe = Callable[[AdbClient], bool]
 
 
-@dataclass(frozen=True)
-class FridaServerStatus:
-    installed: bool
-    running: bool
-    version: str | None
-
-
-def host_frida_version() -> str | None:
-    try:
-        return importlib_metadata.version("frida")
-    except importlib_metadata.PackageNotFoundError:
-        return None
-
-
-def latest_frida_version() -> str:
-    request = urllib.request.Request(
-        _GITHUB_LATEST,
-        headers={"User-Agent": "frida-code-mode", "Accept": "application/vnd.github+json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            import json
-
-            tag = json.loads(response.read()).get("tag_name", "")
-    except urllib.error.URLError as exc:
-        raise FridaServerError(f"Could not resolve latest frida version: {exc}") from exc
-    if not _VERSION_RE.match(tag):
-        raise FridaServerError(f"Unexpected frida release tag: {tag!r}")
-    return tag
-
-
-def resolve_target_version(explicit: str | None = None) -> str:
-    if explicit is not None:
-        if not _VERSION_RE.match(explicit):
-            raise FridaServerError(f"Invalid version {explicit!r}; expected e.g. '17.2.0'.")
-        return explicit
-    return host_frida_version() or latest_frida_version()
-
-
 def device_arch(adb: AdbClient) -> str:
     abi = adb.getprop("ro.product.cpu.abi")
     arch = _ABI_TO_ARCH.get(abi)
@@ -103,24 +65,7 @@ def device_arch(adb: AdbClient) -> str:
 
 
 def _default_fetch(version: str, arch: str, cache_dir: Path) -> Path:
-    cached = cache_dir / f"frida-server-{version}-android-{arch}"
-    if cached.exists():
-        return cached
-    url = _ASSET_URL.format(version=version, arch=arch)
-    request = urllib.request.Request(url, headers={"User-Agent": "frida-code-mode"})
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            compressed = response.read()
-    except urllib.error.URLError as exc:
-        raise FridaServerError(f"Could not download frida-server from {url}: {exc}") from exc
-    try:
-        binary = lzma.decompress(compressed)
-    except lzma.LZMAError as exc:
-        raise FridaServerError(f"frida-server asset from {url} is not valid .xz") from exc
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cached.write_bytes(binary)
-    cached.chmod(0o755)
-    return cached
+    return fetch_release_asset(version, f"frida-server-{version}-android-{arch}.xz", cache_dir)
 
 
 def _is_server_port_listening(adb: AdbClient, port: int = 27042) -> bool:
@@ -189,7 +134,7 @@ class FridaServerManager:
         version: str | None = None
         if installed:
             out = self.adb.shell(f"{REMOTE_PATH} --version", timeout=10.0).strip()
-            if _VERSION_RE.match(out):
+            if VERSION_RE.match(out):
                 version = out
         return FridaServerStatus(installed=installed, running=running, version=version)
 

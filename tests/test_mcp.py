@@ -706,7 +706,10 @@ def test_registered_tools_forward_calls_and_return_json(monkeypatch, tmp_path):
     async def verify():
         assert json.loads(tools["list_devices"]()) == [{"state": "device"}]
         assert json.loads(tools["ensure_server"](version="17.0.0", force=True)) == {"running": True}
-        assert captured == [{"serial": None, "version": "17.0.0", "force": True}]
+        assert captured == [{
+            "serial": None, "version": "17.0.0", "force": True, "platform": "android",
+            "host": None, "ssh_user": "root", "ssh_port": 22, "local_port": 27042,
+        }]
         assert "frida-java-bridge" in tools["skill://frida-code-mode/frida-use/SKILL.md"]()
         for project in (None, str(tmp_path)):
             compiled = await _invoke_mcp_tool(tools["compile_hook"], "counter.ts", "counter.js", project)
