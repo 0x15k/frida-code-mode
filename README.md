@@ -1,24 +1,27 @@
 # frida-code-mode
 
-**Code Mode for Frida 17** — write **TypeScript** instrumentation, compile it with `frida-compile`, run it on Android or iOS, and receive attributed telemetry. Persistent MCP sessions support live queries and hot reload. Android can provision or recover `frida-server`.
+Write **TypeScript** instrumentation for **Frida 17**, compile it into a single bundle with `frida-compile`, and run it on Android or iOS with attributed telemetry, live RPC queries, and same-PID hot reload with automatic rollback.
 
-Use it through an MCP client, the CLI and live REPL, or the Python SDK. Supply the target identifier and choose the transport for each run. Use it on devices and apps you are authorized to instrument.
-
-## Device demos
-
-These captures show live `v1.0.0` MCP sessions against Mobile Hacking Lab apps: **Secure Notes** on Android API 31 and **No Escape** on an iPhone X (`iOS 16.7.16`). Both runs compile TypeScript hooks, intercept a library method, query live state via `call_export`, hot-reload in the same PID, and recover via automatic rollback. See [the current release verification](docs/REAL_DEVICE_TESTING.md#verified-support-matrix).
-
-| Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
-|---|---|
-| ![Live MCP v1.0.0 capture on Secure Notes (Android API 31): spawn, StringBuilder.reverse hook, call_export RPC query, same-PID reload, and auto-rollback](docs/assets/android-code-mode.gif) | ![Live MCP v1.0.0 capture on No Escape (iPhone X iOS 16.7.16): spawn, NSString -substringFromIndex: hook, call_export RPC query, same-PID reload, and auto-rollback](docs/assets/ios-code-mode.gif) |
+- **Frida 17 ready**: bundles `frida-java-bridge`, `frida-objc-bridge`, and `frida-swift-bridge` once per agent, catching removed GumJS APIs at compile time.
+- **Hot reload + rollback**: swap hooks inside a live process without restarting the target; runtime init errors automatically restore the last working bundle.
+- **Two communication paths**: asynchronous `send()` event streams (`_fcm` envelope) plus synchronous generation-checked RPC queries via `call_export`.
+- **Three ways to use**: MCP server for AI agents, CLI/REPL for interactive testing, or Python SDK for security pipelines.
 
 ---
 
-## Install and use
+## Live Mobile Hacking Lab demos
 
-### 1. As an AI Agent Plugin or MCP Server (Claude Code, Antigravity, Cursor, Gemini CLI)
+Both captures below were recorded against real Mobile Hacking Lab targets (`Secure Notes` on Android API 31 and `No Escape` on an iPhone X running iOS 16.7.16). Each session spawns the app, captures real hooks, queries live state with `call_export`, hot-reloads in the same PID, and recovers automatically when a broken hook is loaded. See [the release verification matrix](docs/REAL_DEVICE_TESTING.md#verified-support-matrix).
 
-Once the package is published to PyPI, start the MCP server with `uvx`. Node.js and npm are required for TypeScript compilation, and the server caches its managed workspace automatically.
+| Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
+|---|---|
+| ![Live MCP v1.0.0 capture on Secure Notes (Android API 31): spawn, SecretDataProvider.query hook, app_surface RPC query, decryptSecret reload, and auto-rollback](docs/assets/android-code-mode.gif) | ![Live MCP v1.0.0 capture on No Escape (iOS 16.7.16): early stat() jailbreak probe, jb_probes RPC query, stat() bypass reload, and auto-rollback](docs/assets/ios-code-mode.gif) |
+
+---
+
+## 1. MCP Server (AI Agents)
+
+Works with Claude Code, Antigravity, Cursor, and Gemini CLI over stdio (`frida-code-mode-mcp`). Requires Python 3.10+ and Node.js/npm.
 
 ```json
 {
@@ -31,59 +34,164 @@ Once the package is published to PyPI, start the MCP server with `uvx`. Node.js 
 }
 ```
 
-The bundled plugin manifests use the same PyPI command. To try a checkout before publication, build a wheel and point the MCP client at it:
+<details>
+<summary>MCP tools</summary>
 
-```bash
-python -m pip install build
-python -m build
-uvx --from './dist/frida_code_mode-1.0.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
-```
+| Tool | Purpose |
+|---|---|
+| `use_frida` | Compile TypeScript (`code` or `entry`), spawn/attach, and optionally keep a `session_id` alive for same-PID hot reload |
+| `call_export` | Discover or invoke registered RPC queries (`queries` in `runHooks`) bound to the active `generation` |
+| `drain_session` | Read queued `HookEvent` observations after manual or automated app interaction |
+| `close_session` | Detach from the target and release the session (`kill_process=True` terminates the app) |
+| `list_sessions` | List open sessions with `pid`, `generation`, and `agent_sha256` |
+| `list_devices` / `ensure_server` | Inspect `adb` devices and ensure a matching `frida-server` on Android |
 
-The MCP server uses the Python SDK v1. The `[mcp]` extra installs a compatible version.
+</details>
 
-Typical agent loop via `use_frida`:
-1. `use_frida(package="com.example.target", description="Trace libc open()", code="...", keep_alive=True)` -> returns `session_id` and live `pid`.
-2. `use_frida(session_id=..., description="Filter Java classes & hook File.exists", code="...")` -> hot-reloads into the **same PID** (auto-rolls back on runtime errors).
-3. `drain_session(session_id)` -> collects events after UI interaction, then `close_session(session_id)`.
+### Example MCP workflow
 
-The `frida-use` guide is also exposed directly inside MCP as `skill://frida-code-mode/frida-use/SKILL.md`.
-
-For live queries, register handlers in a full TypeScript entry and use
-`call_export` to discover and invoke them in a kept-alive session. See the
-[counter example and invocation sequence](docs/INTEGRATING.md#query-a-live-bundle).
-
-### 2. As a Human Pentester CLI & Live REPL
-
-Requirements: Python 3.10 or later, Frida 17.x, Node.js and npm. The development suite uses Node.js 24. The `devices` and `server` commands use Android's `adb`.
-
-```bash
-# Install the CLI (isolated via uv or pipx, or pip install frida-code-mode)
-uv tool install frida-code-mode
-
-# List devices & verify/auto-provision matching frida-server
-frida-code-mode devices
-frida-code-mode server --serial "${DEVICE_SERIAL:?Set DEVICE_SERIAL to your device serial}"
-
-# Set TARGET_PACKAGE to the ID of your test app before running.
-frida-code-mode exec --package "${TARGET_PACKAGE:?Set TARGET_PACKAGE}" --serial "$DEVICE_SERIAL" --duration 6 \
-  -c 'const p = Module.findGlobalExportByName("open"); if (p) Interceptor.attach(p, { onEnter(a) { t.hit({ path: a[0].readUtf8String() }); } });'
-
-# Or scaffold a full TypeScript hook project and iterate with hot-reload + rollback
-frida-code-mode init ./my-hooks --install
-frida-code-mode repl src/index.ts --project ./my-hooks \
-  --package "$TARGET_PACKAGE" --serial "$DEVICE_SERIAL"
-```
-
-`run` and `exec` write attributed NDJSON to `stdout` after the observation window and a summary, including the error count, to `stderr`. They exit with status 1 if the agent reports a hook or Frida error. The REPL emits events live and restores the previous revision when Frida reports an error during the two-second startup window. Pass the target explicitly with `--package`.
-
-### 3. Embedded as a Python SDK in Your Project (DAST / CI / Security Tools)
-
-Install `pip install frida-code-mode` in your backend, then integrate in ~50 lines — either letting `CodeModeRunner` manage devices/servers or wrapping `CodeModeSession` with your own already-resolved `frida.core.Device`.
-
-See [`docs/INTEGRATING.md`](docs/INTEGRATING.md) for the full adapter pattern and examples.
+1. **Start a persistent session** (`keep_alive=True`):
 
 ```python
-import os
+use_frida(
+    package="com.mobilehackinglab.securenotes",
+    description="Trace SecretDataProvider queries",
+    keep_alive=True,
+    code="""
+    const Prov = Java.use("com.mobilehackinglab.securenotes.SecretDataProvider");
+    Prov.query.implementation = function (uri: any, proj: any, sel: any, args: any, sort: any) {
+      t.hit({ uri: String(uri), selection: String(sel) });
+      return this.query(uri, proj, sel, args, sort);
+    };
+    """,
+)
+# -> {"ok": true, "session_id": "7fddf7a454d3", "pid": 5145, "generation": "081201fe..."}
+```
+
+2. **Hot-reload into the same PID** (reuse `session_id`):
+
+```python
+use_frida(
+    session_id="7fddf7a454d3",
+    description="Also trace decryptSecret",
+    code="""
+    const Prov = Java.use("com.mobilehackinglab.securenotes.SecretDataProvider");
+    Prov.decryptSecret.implementation = function (pin: string) {
+      const out = this.decryptSecret(pin);
+      t.hit({ pin, unlocked: out !== null });
+      return out;
+    };
+    """,
+)
+```
+
+3. **Safe failure**: if a reloaded script throws during initialization (such as a misspelled Java or ObjC class), `use_frida` returns `ok: false, rolled_back: true` while keeping `pid` alive on the last working bundle. Call `drain_session` to collect events after interacting with the app, then `close_session`.
+
+For full TypeScript modules with RPC queries, pass `entry="path/to/agent.ts"` and invoke `call_export(session_id, name="...", expected_generation=generation)`. See [docs/INTEGRATING.md](docs/INTEGRATING.md#query-a-live-bundle).
+
+---
+
+## 2. CLI & Live REPL
+
+Install the CLI with `uv` or `pip`:
+
+```bash
+uv tool install "frida-code-mode"
+```
+
+### Inline execution (`exec`)
+
+Run a TypeScript snippet without scaffolding a project. `Java`, `t` (`Telemetry`), and `config` are pre-wired for snippets:
+
+```bash
+frida-code-mode devices
+frida-code-mode server --serial emulator-5554
+
+frida-code-mode exec \
+  --package com.mobilehackinglab.securenotes \
+  --serial emulator-5554 \
+  --duration 6 \
+  -c 'const p = Module.findGlobalExportByName("openat");
+      if (p) Interceptor.attach(p, {
+        onEnter(args) { t.hit({ path: args[1].readUtf8String() }); }
+      });'
+```
+
+Events print to `stdout` as NDJSON (`run` and `exec` exit `1` if the agent reports an error):
+
+```json
+{"kind": "hook_installed", "hook": "inline", "source": "inline", "seq": 0, "agent_ts": 1796356792.9, "host_ts": 1796356792.5, "data": {}}
+{"kind": "hook_hit", "hook": "inline", "source": "inline", "seq": 1, "agent_ts": 1796356793.1, "host_ts": 1796356792.7, "data": {"path": "/data/user/0/com.mobilehackinglab.securenotes/shared_prefs"}}
+```
+
+### Scaffold a project and hot-reload (`init` + `repl`)
+
+```bash
+frida-code-mode init ./my-hooks --install
+frida-code-mode repl src/index.ts \
+  --project ./my-hooks \
+  --package com.mobilehackinglab.securenotes \
+  --serial emulator-5554
+```
+
+Saving changes under `src/` recompiles and reloads the bundle into the running process. If a reload fails at compile time or throws during startup, the REPL restores the previous working bundle.
+
+### iOS and remote transports
+
+```bash
+# iOS over USB
+frida-code-mode run src/ios_probe.ts --platform ios --package com.mobilehackinglab.No-Escape
+
+# iOS or jailbroken device over SSH port forwarding
+frida-code-mode run src/ios_probe.ts --platform ios --package com.mobilehackinglab.No-Escape \
+  --transport ssh --host 192.168.1.50 --ssh-user mobile
+
+# Remote frida-server over TCP (e.g. adb forward tcp:27042 tcp:27042)
+frida-code-mode run src/index.ts --package com.mobilehackinglab.securenotes \
+  --transport remote --host 127.0.0.1 --remote-port 27042 --no-server
+```
+
+---
+
+## 3. Writing TypeScript Hooks & Using the Python SDK
+
+Install the library with `pip install frida-code-mode`.
+
+### TypeScript hook + live RPC query (`agent.ts`)
+
+```ts
+import Java from "frida-java-bridge";
+import { defineHook, runHooks } from "./runtime.js";
+
+let hits = 0;
+
+const queryHook = defineHook("provider-trace", (t) => {
+  const Prov = Java.use("com.mobilehackinglab.securenotes.SecretDataProvider");
+  Prov.query.implementation = function (uri: any, proj: any, sel: any, args: any, sort: any) {
+    hits += 1;
+    t.hit({ uri: String(uri), selection: String(sel) });
+    return this.query(uri, proj, sel, args, sort);
+  };
+  t.installed({ target: "SecretDataProvider.query" });
+});
+
+runHooks([queryHook], {
+  java: Java as any,
+  queries: {
+    stats: {
+      description: "Return total observed provider queries",
+      handler: () => ({ ok: true, value: { hits } }),
+    },
+  },
+});
+```
+
+- Pass `{ early: true }` to `defineHook(id, fn, { early: true })` for native-only `Interceptor`/`Module` hooks that must arm while a spawned process is still paused before `resume()`.
+- Pass `objc: ObjC as any` (from `frida-objc-bridge`) on iOS so deferred hooks schedule onto the main queue safely under `spawn`.
+
+### Python SDK (`CodeModeRunner` & `CodeModeSession`)
+
+```python
 from pathlib import Path
 from frida_code_mode import (
     CodeModeRunner,
@@ -95,73 +203,73 @@ from frida_code_mode import (
 )
 
 runner = CodeModeRunner(agent_project_dir=Path("agent"))
-agent = runner.compile("src/index.ts", "build/agent.js")
+agent = runner.compile("agent.ts", "build/agent.js")
 
 result = runner.run(
     RunConfig(
-        target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
-        transport=TransportConfig(kind=TransportKind.USB, serial=os.environ.get("DEVICE_SERIAL")),
+        target=TargetConfig(platform=Platform.ANDROID, package="com.mobilehackinglab.securenotes"),
+        transport=TransportConfig(kind=TransportKind.USB, serial="emulator-5554"),
         duration=8.0,
-        hooks=("native-open",),
     ),
     agent,
 )
+
 for event in result.hits():
     print(event.hook, event.data)
 ```
 
----
-
-## Why Compiled Hooks (Frida 17)
-
-On **Frida 17**, language runtime bridges (`Java`, `ObjC`, `Swift`) were moved out of the GumJS core:
-
-1. **Raw scripts cannot reach the bridge.** `Java.perform(...)` in an uncompiled script throws `ReferenceError: Java is not defined`. Hooks must `import Java from "frida-java-bridge"` (or `frida-objc-bridge`) and be bundled with `frida-compile`.
-2. **Removed APIs fail loudly.** `Module.findExportByName(null, name)` was removed and throws `TypeError`; use `Module.findGlobalExportByName(name)`. Type-checking against `@types/frida-gum` 19.x catches this at compile time before touching the device.
-3. **Two Java-bridge scripts collide.** Loading two separately compiled `frida-java-bridge` bundles into one process yields **zero events**. `frida-code-mode` composes all hooks into a single bundle via [`runHooks([...])`](agent/src/runtime.ts) so the bridge is imported once.
+For long-lived sessions with `call_export()` and hot-reload, or wrapping an existing `frida.core.Device`, see [docs/INTEGRATING.md](docs/INTEGRATING.md).
 
 ---
 
-## The Telemetry Contract
+## Why Frida 17 Needs Compiled Hooks
 
-Every runtime-emitted message carries a reserved `_fcm` envelope:
+1. **Runtime bridges are separate packages**: `Java`, `ObjC`, and `Swift` are no longer globals in GumJS. Uncompiled scripts throw `ReferenceError: Java is not defined` unless they `import` the bridge and bundle with `frida-compile`.
+2. **Removed APIs are caught before runtime**: `Module.findExportByName(null, name)` was removed in Frida 17 in favor of `Module.findGlobalExportByName(name)`. Type-checking against `@types/frida-gum` catches breaking changes before touching the device.
+3. **One bundle prevents the two-bridge collision**: loading two separately compiled `frida-java-bridge` bundles into one process silently drops Java hooks (`0` events). `runHooks([...], { java })` composes hooks into a single bundle so the bridge is imported once.
 
-```jsonc
+---
+
+## Events vs. Live Queries
+
+- **Telemetry (`send()` / `_fcm` envelope)**: every `Telemetry` call (`t.installed`, `t.hit`, `t.error`, `t.log`, `t.custom`) emits a monotonic `_fcm` envelope so the observed app cannot spoof hook attribution:
+
+```json
 {
-  "_fcm": { "v": 1, "kind": "hook_hit", "hook": "native-open", "seq": 7, "ts": 1733155200000 },
-  "api": "libc.open",
-  "path": "/system/lib/libc.so"
+  "_fcm": { "v": 1, "kind": "hook_hit", "hook": "provider-trace", "seq": 2, "ts": 1796356792942 },
+  "uri": "content://com.mobilehackinglab.securenotes.secretprovider",
+  "selection": "pin=1234"
 }
 ```
 
-The Python side parses this into `HookEvent`, which includes the hook ID, source and host-issued script generation. Hand-written `send(payload)` calls without `_fcm` arrive as `kind="raw"`.
+- **Live RPC queries (`call_export`)**: synchronous bounded JSON calls (`2s` timeout, `8 KiB` args, `64 KiB` result) tagged with an opaque `generation` ID so stale calls after a reload or rollback fail explicitly instead of silently reading the wrong script.
 
-**Black-box by design.** The library never reads private app sandboxes or fixture tokens. A patched API call is telemetry, not a vulnerability verdict — verdicts belong to the caller.
+See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error taxonomy.
 
 ---
 
-## Architecture
-
-See the [source-backed architecture and interactive map](docs/architecture/README.md).
+## Architecture & Docs
 
 ```text
 frida_code_mode/
-  workspace.py       Embedded TS template + auto-cached workspace + inline snippet wrapper
-  compiler.py        TS/JS -> agent via frida-compile (sha256 for integrity)
-  events.py          _fcm envelope -> typed, attributed HookEvent
-  config.py          RunConfig / TargetConfig / TransportConfig (no default target)
-  transport/         Lifecycle-managed device connection (USB / remote / SSH forward)
-  android/           Injectable adb wrapper + frida-server ensure/recover (port + full access probe)
-  session.py         spawn/attach -> load -> stream -> hot-reload -> unload -> detach
-  runner.py          One-shot orchestration (server -> transport -> session)
-  repl.py            Edit -> recompile -> hot-reload + automatic runtime-error rollback
+  workspace.py       Embedded TS template, managed cache, inline snippet wrapper
+  compiler.py        frida-compile wrapper with sha256 verification
+  events.py          _fcm envelope parser -> typed HookEvent
+  config.py          RunConfig / TargetConfig / TransportConfig
+  transport/         USB, remote TCP, SSH forward, and iproxy transports
+  android/           Injectable adb wrapper + frida-server provisioning & recovery
+  session.py         spawn/attach -> load -> stream -> reload -> call_export -> detach
+  runner.py          One-shot orchestration with cooperative budget & retention caps
+  repl.py            File watcher -> recompile -> hot-reload with rollback
   cli.py             devices / server / init / compile / run / exec / repl
   mcp.py             Stateful MCP server (use_frida / call_export / drain_session / close_session)
-skills/frida-use/    Bundled agent skill + MCP resource (skill://frida-code-mode/frida-use/SKILL.md)
-agent/               Reference TypeScript runtime + example hooks
 ```
 
----
+- [docs/CONTRACT.md](docs/CONTRACT.md) — Stable v1 Python, CLI, MCP, and `_fcm` contract
+- [docs/INTEGRATING.md](docs/INTEGRATING.md) — Python SDK integration, `CodeModeSession`, and RPC queries
+- [docs/REAL_DEVICE_TESTING.md](docs/REAL_DEVICE_TESTING.md) — Real-device verification steps and v1.0.0 test matrix
+- [docs/architecture/README.md](docs/architecture/README.md) — Interactive architecture diagram
+- [SECURITY.md](SECURITY.md) — Vulnerability reporting policy
 
 ## Development
 
@@ -170,15 +278,9 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 (cd agent && npm install)
 
 .venv/bin/ruff check .
-.venv/bin/python -m pytest
+.venv/bin/pytest
 (cd agent && npm run typecheck && npm test && npm run build)
 ```
-
-Real-device validation steps: [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md).
-
-Stable public contract (the `_fcm` envelope, event/error vocabulary, query semantics): [`docs/CONTRACT.md`](docs/CONTRACT.md).
-
-For vulnerability reports, see the [security policy](SECURITY.md).
 
 ## License
 
