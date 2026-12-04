@@ -79,16 +79,27 @@ managed npm cache + inline-snippet wrapper), `compiler.py` (`frida-compile`
 wrapper with sha256), `events.py` (`_fcm` → `HookEvent`), `config.py` (Run/
 Target/Transport configs), `transport/` (USB, remote TCP, SSH forward, iproxy),
 `android/` (injectable adb wrapper + frida-server provisioning/recovery),
-`session.py` (spawn/attach → load → stream → reload → call_export → detach),
+`ios/` (opt-in frida `.deb` install over root SSH), `server_assets.py`
+(version resolution + release download cache shared by both provisioners),
+`_query.py` (JSON boundary validation for `call_export`), `session.py` (spawn/attach → load → stream → reload → call_export → detach),
 `runner.py` (one-shot orchestration with budget/retention caps), `repl.py`
 (watch → recompile → hot-reload), `cli.py`, `mcp.py`. The TypeScript runtime the
 Python side compiles lives in `agent/src/` (`runtime.ts` = `defineHook`,
 `runHooks`, `Telemetry`), and the same template ships inside the package at
 `frida_code_mode/_template/`.
 
+**Mirrored copies must stay byte-identical** (enforced by
+`tests/test_workspace.py`): `agent/src/runtime.ts`, `agent/tsconfig.json`, and
+`agent/package.json` ↔ `frida_code_mode/_template/`, and
+`skills/frida-use/SKILL.md` ↔ `frida_code_mode/_skills/frida_use.md`. Edit both
+sides together.
+
 **Device requirements.** Android: `adb` on PATH + rooted device; `ensure_server`
 provisions/version-matches `frida-server` automatically. iOS: jailbroken device
 with frida-server over USB (usbmux) or SSH; `iproxy` for USB forwards. No adb.
+iOS provisioning is opt-in only (`run --provision-ios`, `server --platform ios
+--host …`, or `ensure_server(platform="ios", …)` over MCP) and needs root SSH
+(rootless `/var/jb` layouts supported).
 
 ## Conventions
 
