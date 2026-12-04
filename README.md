@@ -164,7 +164,7 @@ standard rootful or `/var/jb` rootless bootstrap, use the opt-in provisioner
 with a root SSH key and an entry in `known_hosts`:
 
 ```bash
-frida-code-mode server --platform ios --host <device-host> --ssh-user root
+frida-code-mode server --platform ios --host "${IOS_SSH_HOST:?Set IOS_SSH_HOST}" --ssh-user root
 ```
 
 The provisioner installs the matching official Frida release package with
@@ -179,6 +179,39 @@ For one-step provisioning, pass `--provision-ios` with `--transport ssh`,
 `--host` and `--ssh-user root` to `run`, `exec` or `repl`. The MCP
 `ensure_server` tool takes `platform="ios"` and `host`. MCP runs and SDK
 `RunConfig` use `provision_ios=True` with root SSH settings.
+
+#### SSH over an operator-managed USB bridge
+
+If the iPhone's SSH service accepts USB-forwarded connections, run `iproxy`
+in one terminal. Set `IOS_SSH_PORT` to a free local port and set
+`IOS_DEVICE_SSH_PORT` only if the iPhone uses a custom SSH port.
+
+```bash
+iproxy --local --source 127.0.0.1 "${IOS_SSH_PORT:?Set IOS_SSH_PORT}:${IOS_DEVICE_SSH_PORT:-22}"
+```
+
+In another terminal, verify the SSH login and confirm the host key belongs to
+your iPhone. Use a login authorized on the device.
+
+```bash
+ssh -p "${IOS_SSH_PORT:?Set IOS_SSH_PORT}" "${IOS_SSH_USER:?Set IOS_SSH_USER}@127.0.0.1"
+```
+
+To opt in to provisioning through that bridge, use a key-authenticated SSH
+account with UID 0 on the iPhone.
+
+```bash
+frida-code-mode server --platform ios --host 127.0.0.1 \
+  --ssh-port "${IOS_SSH_PORT:?Set IOS_SSH_PORT}" \
+  --ssh-user "${IOS_PROVISION_USER:?Set IOS_PROVISION_USER to a UID 0 account}"
+```
+
+`--ssh-port` selects the SSH endpoint. The tool opens its own local SSH
+forward to the iPhone's Frida server using `-L`. `--local-port` selects
+the Mac-side port for Frida on that second leg. A reset before the SSH
+greeting means the first leg needs to be fixed before provisioning can
+start. If direct network SSH works, use that host as the SSH endpoint.
+
 
 ---
 
