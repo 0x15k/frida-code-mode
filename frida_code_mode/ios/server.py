@@ -80,7 +80,11 @@ class IosServerManager:
         return version if VERSION_RE.fullmatch(version) else None
 
     def _running(self) -> bool:
-        return bool(self._run("pgrep -x frida-server 2>/dev/null || true"))
+        processes = self._run("ps -A -o comm=")
+        return any(
+            line.strip().rsplit("/", 1)[-1] == "frida-server"
+            for line in processes.splitlines()
+        )
 
     def check(self, *, version: str | None = None) -> IosServerReport:
         """Read device state and verify a Frida request over a fresh SSH forward."""
@@ -147,10 +151,9 @@ class IosServerManager:
         try:
             self._ssh.copy_to(package, destination)
             if restart:
-                self._run(
-                    f"launchctl unload {service} >/dev/null 2>&1 || true; "
-                    "if pgrep -x frida-server >/dev/null; then killall frida-server; fi"
-                )
+                self._run(f"launchctl unload {service} >/dev/null 2>&1 || true")
+                if self._running():
+                    self._run("killall frida-server")
             self._run(f"dpkg -i {destination}", timeout=120)
         finally:
             self._run(f"rm -rf {stage}")

@@ -118,7 +118,10 @@ true. The CLI emits the report as JSON and exits with status 0 for a ready
 server or 1 for an unhealthy server. MCP returns every report field,
 including for unhealthy servers. SSH command failures raise
 `FridaServerError`. A failed Frida round trip is reported in `reachable`.
-The forward is closed after verification. Choose an available local port.
+The forward uses SSH local forwarding (`-L`) and closes after verification.
+An operator-managed USB bridge can supply the SSH endpoint when the device
+answers through that bridge. The SSH endpoint port and the local Frida
+forwarding port are independent. Choose an available local Frida port.
 
 For explicit provisioning, add `--install --ssh-user root` to the standalone
 CLI command, or use `install=True` with a UID 0 SSH account in MCP or Python

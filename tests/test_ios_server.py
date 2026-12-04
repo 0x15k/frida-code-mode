@@ -20,6 +20,7 @@ from frida_code_mode.ios import server as ios_server
 
 _VERSION = "17.30.2"
 _STAGE = "/var/tmp/fcm-frida.FIXTURE"
+_SERVER_COMMAND = "/var/jb/usr/sbin/frida-server"
 
 
 def _remote_commands(ssh):
@@ -39,7 +40,7 @@ def _ssh(*responses):
 
 
 def _healthy(prefix=""):
-    return (prefix, _VERSION, _VERSION, "123", "yes")
+    return (prefix, _VERSION, _VERSION, _SERVER_COMMAND, "yes")
 
 
 @pytest.mark.parametrize(("prefix", "layout"), [("", "rootful"), ("/var/jb", "rootless")])
@@ -61,7 +62,7 @@ def test_check_reads_layout_and_status_without_root_or_release_lookup(monkeypatc
         "if [ -d /var/jb ]; then printf /var/jb; fi",
         "dpkg-query -W -f='${Version}' re.frida.server 2>/dev/null || true",
         f"{prefix}/usr/sbin/frida-server --version 2>/dev/null || true",
-        "pgrep -x frida-server 2>/dev/null || true",
+        "ps -A -o comm=",
         "launchctl list re.frida.server >/dev/null 2>&1 && printf yes || true",
     ]
     assert all(call.args[0].startswith(ios_server._BOOTSTRAP_PATH)
@@ -73,7 +74,7 @@ def test_check_reads_layout_and_status_without_root_or_release_lookup(monkeypatc
 
 
 def test_check_reports_missing_package_and_launchd_job_as_diagnostics():
-    ssh = _ssh("", "", _VERSION, "123", "")
+    ssh = _ssh("", "", _VERSION, _SERVER_COMMAND, "")
 
     report = IosServerManager(ssh).check(version=_VERSION)
 
@@ -164,10 +165,10 @@ def test_ensure_defaults_to_read_only_even_with_force():
 
 @pytest.mark.parametrize(("version", "running", "reachable", "hint"), [
     ("", "", False, "Install re.frida.server"),
-    ("invalid", "123", True, "Install re.frida.server"),
-    ("17.29.0", "123", True, "Install re.frida.server"),
+    ("invalid", _SERVER_COMMAND, True, "Install re.frida.server"),
+    ("17.29.0", _SERVER_COMMAND, True, "Install re.frida.server"),
     (_VERSION, "", False, "launchctl kickstart"),
-    (_VERSION, "123", False, "did not answer over SSH"),
+    (_VERSION, _SERVER_COMMAND, False, "did not answer over SSH"),
 ])
 def test_ensure_without_install_raises_with_hint_for_unhealthy_report(version, running, reachable, hint):
     ssh = _ssh("", "", version, running, "")
@@ -206,9 +207,9 @@ def test_installs_official_package_for_jailbreak_layout_and_rechecks(tmp_path, p
     assert report.binary_version == _VERSION
 
 
-@pytest.mark.parametrize("running", ["123", ""])
+@pytest.mark.parametrize("running", [_SERVER_COMMAND, "frida-server-helper"])
 def test_reuses_matching_install_and_starts_only_when_stopped(tmp_path, running):
-    startup = () if running else ("",)
+    startup = () if running == _SERVER_COMMAND else ("",)
     ssh = _ssh("0", "/var/jb", _VERSION, running, *startup, *_healthy("/var/jb"))
     fetch = Mock()
 
@@ -217,7 +218,7 @@ def test_reuses_matching_install_and_starts_only_when_stopped(tmp_path, running)
     )
 
     assert report.healthy
-    assert any("launchctl load" in cmd for cmd in _remote_commands(ssh)) is (not running)
+    assert any("launchctl load" in cmd for cmd in _remote_commands(ssh)) is (running != _SERVER_COMMAND)
     fetch.assert_not_called()
     ssh.copy_to.assert_not_called()
     ssh.start.assert_called_once_with()
@@ -225,7 +226,7 @@ def test_reuses_matching_install_and_starts_only_when_stopped(tmp_path, running)
 
 @pytest.mark.parametrize(("binary", "reported"), [("17.29.0", "17.29.0"), ("", "unknown")])
 def test_rejects_running_server_of_other_or_unknown_version(binary, reported):
-    ssh = _ssh("0", "", binary, "123")
+    ssh = _ssh("0", "", binary, _SERVER_COMMAND)
     fetch = Mock()
 
     with pytest.raises(FridaServerError, match=rf"(?s)version {reported}.*force=True"):
@@ -235,8 +236,13 @@ def test_rejects_running_server_of_other_or_unknown_version(binary, reported):
     ssh.start.assert_not_called()
 
 
-def test_force_stages_package_before_restarting_running_service(tmp_path):
-    ssh = _ssh("0", "", "17.29.0", "123", _STAGE, "", "", "", "", *_healthy())
+@pytest.mark.parametrize("remaining", [_SERVER_COMMAND, ""])
+def test_force_stages_package_before_restarting_running_service(tmp_path, remaining):
+    kill_output = ("",) if remaining else ()
+    ssh = _ssh(
+        "0", "", "17.29.0", _SERVER_COMMAND, _STAGE, "", remaining,
+        *kill_output, "", "", "", *_healthy(),
+    )
     fetch = Mock(return_value=tmp_path / "frida.deb")
 
     IosServerManager(ssh, cache_dir=tmp_path, fetch=fetch).ensure(
@@ -248,8 +254,10 @@ def test_force_stages_package_before_restarting_running_service(tmp_path):
     ]
     commands = _remote_commands(ssh)
     assert commands[5].startswith("launchctl unload /Library/LaunchDaemons/re.frida.server.plist")
-    assert "killall frida-server" in commands[5]
-    assert commands[6] == f"dpkg -i {_STAGE}/frida.deb"
+    kill_command = ["killall frida-server"] if remaining else []
+    assert commands[6:8 + len(kill_command)] == [
+        "ps -A -o comm=", *kill_command, f"dpkg -i {_STAGE}/frida.deb",
+    ]
 
 
 @pytest.mark.parametrize(("responses", "error"), [
@@ -356,3 +364,13 @@ def test_check_uses_a_fresh_forward_with_non_root_account(monkeypatch):
     assert transport.call_args.kwargs["adopt_existing"] is False
     manager.return_value.check.assert_called_once_with(version=None)
     assert report is manager.return_value.check.return_value
+
+
+def test_check_detects_frida_in_process_list_without_pgrep():
+    ssh = _ssh("", _VERSION, _VERSION, f"frida-server-helper\n{_SERVER_COMMAND}", "yes")
+
+    report = IosServerManager(ssh).check()
+
+    assert report.running
+    assert "ps -A -o comm=" in _remote_commands(ssh)
+    assert all("pgrep" not in cmd for cmd in _remote_commands(ssh))

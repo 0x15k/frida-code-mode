@@ -166,7 +166,7 @@ and prints JSON with the package and binary versions, process and launchd
 status, and whether Frida answered through a fresh SSH forward.
 
 ```bash
-frida-code-mode server --platform ios --host device-host
+frida-code-mode server --platform ios --host "${IOS_SSH_HOST:?Set IOS_SSH_HOST}"
 ```
 
 The command exits with status 0 when the server is running, matches the
@@ -179,7 +179,7 @@ Frida release package with `dpkg`. Use `--force` with `--install` to
 replace a running different version.
 
 ```bash
-frida-code-mode server --platform ios --host device-host --ssh-user root --install
+frida-code-mode server --platform ios --host "${IOS_SSH_HOST:?Set IOS_SSH_HOST}" --ssh-user root --install
 ```
 
 For `run`, `exec`, or `repl` over SSH, pass `--verify-ios` to check before
@@ -187,6 +187,47 @@ connecting, or `--provision-ios` with `--ssh-user root` to allow installation.
 MCP `ensure_server(platform="ios", host=...)` returns the report and accepts
 `install=True` for provisioning. MCP runs and SDK `RunConfig` accept
 `verify_ios=True` or `provision_ios=True`.
+
+#### SSH over an operator-managed USB bridge
+
+If the iPhone's SSH service accepts USB-forwarded connections, run `iproxy`
+in one terminal. Set `IOS_SSH_PORT` to a free local port and set
+`IOS_DEVICE_SSH_PORT` only if the iPhone uses a custom SSH port.
+
+```bash
+iproxy --local --source 127.0.0.1 "${IOS_SSH_PORT:?Set IOS_SSH_PORT}:${IOS_DEVICE_SSH_PORT:-22}"
+```
+
+In another terminal, verify the SSH login and confirm the host key belongs to
+your iPhone. Use a login authorized on the device.
+
+```bash
+ssh -p "${IOS_SSH_PORT:?Set IOS_SSH_PORT}" "${IOS_SSH_USER:?Set IOS_SSH_USER}@127.0.0.1"
+```
+
+To check frida-server through the bridge, use the SSH port selected above.
+
+```bash
+frida-code-mode server --platform ios --host 127.0.0.1 \
+  --ssh-port "${IOS_SSH_PORT:?Set IOS_SSH_PORT}" \
+  --ssh-user "${IOS_SSH_USER:?Set IOS_SSH_USER}"
+```
+
+For provisioning through the bridge, add `--install` and use a
+key-authenticated SSH account with UID 0 on the iPhone.
+
+```bash
+frida-code-mode server --platform ios --host 127.0.0.1 \
+  --ssh-port "${IOS_SSH_PORT:?Set IOS_SSH_PORT}" \
+  --ssh-user "${IOS_PROVISION_USER:?Set IOS_PROVISION_USER to a UID 0 account}" --install
+```
+
+`--ssh-port` selects the SSH endpoint. The tool opens its own local SSH
+forward to the iPhone's Frida server using `-L`. `--local-port` selects
+the Mac-side port for Frida on that second leg. A reset before the SSH
+greeting means the first leg needs to be fixed before verification or
+provisioning can start. If direct network SSH works, use that host as the SSH endpoint.
+
 
 ---
 
@@ -287,11 +328,9 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 
 ## Architecture & Docs
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture.gif">
-  <img src="https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture.gif" alt="Animated frida-code-mode architecture showing the MCP server, CLI and SDK, core runtime, transports, frida-server and compiled TypeScript agent">
-</picture>
+![Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.](https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture-dark.gif)
+
+The map shows ADB-based provisioning for managed Android runs and the two iOS paths: connect to an existing server by default, or explicitly provision it over SSH.
 
 > [Light SVG](docs/assets/architecture.svg) · [Dark SVG](docs/assets/architecture-dark.svg) · [Light MP4](docs/assets/architecture.mp4) · [Dark MP4](docs/assets/architecture-dark.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
 
