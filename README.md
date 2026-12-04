@@ -258,6 +258,10 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 
 ## Architecture & Docs
 
+![frida-code-mode engine architecture: the MCP server, CLI/REPL, and Python SDK over the core (CodeModeRunner, CodeModeSession, HookCompiler, Workspace, _fcm event parser, config); the USB/TCP/SSH/iproxy transport; Android frida-server auto-provisioning (iOS runs its own on the jailbroken device); and the TypeScript agent runtime compiled by frida-compile into a single bundle that runs on the Android or iOS target](docs/assets/architecture.gif)
+
+> Animated engine overview, pinned to the current revision — [static SVG](docs/assets/architecture.svg) · [MP4](docs/assets/architecture.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
+
 ```text
 frida_code_mode/
   workspace.py       Embedded TS template, managed cache, inline snippet wrapper
