@@ -282,8 +282,10 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.gif">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture.gif">
-  <img src="https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture.gif" alt="Animated frida-code-mode architecture showing the MCP server, CLI and SDK, core runtime, transports, frida-server and compiled TypeScript agent">
+  <img src="https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture.gif" alt="Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.">
 </picture>
+
+The map shows ADB-based provisioning for managed Android runs and the two iOS paths: connect to an existing server by default, or explicitly provision it over SSH.
 
 > [Light SVG](docs/assets/architecture.svg) · [Dark SVG](docs/assets/architecture-dark.svg) · [Light MP4](docs/assets/architecture.mp4) · [Dark MP4](docs/assets/architecture-dark.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
 

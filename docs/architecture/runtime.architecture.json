@@ -2,13 +2,13 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "Frida Code Mode runtime",
+    "title": "frida-code-mode \u2014 Frida server and device paths",
     "output": "docs/architecture/runtime.html",
+    "locale": "en",
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/0x15k/frida-code-mode",
-      "revision": "e559ff3674b91948805c8582973839e241ebbbd5",
-      "link_mode": "local-only"
+      "revision": "8478fd97c6d6c64500aa73daeb0fb439ae2980f2"
     }
   },
   "layout": {
@@ -16,225 +16,204 @@
   },
   "components": [
     {
-      "id": "mcp",
-      "type": "backend",
-      "label": "MCP controller",
-      "sublabel": "Managed session ID",
+      "id": "entry",
+      "type": "external",
+      "label": "CLI / MCP / Python SDK",
+      "sublabel": "Run, attach, or ensure a server",
       "sources": [
         {
-          "path": "frida_code_mode/mcp.py",
-          "line": 452,
-          "end_line": 514
+          "path": "frida_code_mode/cli.py",
+          "line": 108,
+          "end_line": 119
         },
         {
           "path": "frida_code_mode/mcp.py",
-          "line": 528,
-          "end_line": 559
-        },
-        {
-          "path": "frida_code_mode/mcp.py",
-          "line": 752,
-          "end_line": 779
+          "line": 218,
+          "end_line": 246
         }
       ]
     },
     {
-      "id": "compiler",
+      "id": "host",
       "type": "backend",
-      "label": "HookCompiler",
-      "sublabel": "One compiled bundle",
+      "label": "Host orchestration",
+      "sublabel": "Select platform and provisioning",
       "sources": [
         {
-          "path": "frida_code_mode/compiler.py",
-          "line": 91,
-          "end_line": 139
+          "path": "frida_code_mode/runner.py",
+          "line": 87,
+          "end_line": 105
+        },
+        {
+          "path": "frida_code_mode/runner.py",
+          "line": 142,
+          "end_line": 155
         },
         {
           "path": "frida_code_mode/mcp.py",
-          "line": 322,
-          "end_line": 405
+          "line": 481,
+          "end_line": 504
         }
       ]
     },
     {
-      "id": "session",
+      "id": "android-provision",
       "type": "backend",
-      "label": "CodeModeSession",
-      "sublabel": "PID and active generation",
+      "label": "Android provisioning",
+      "sublabel": "FridaServerManager via ADB",
       "sources": [
         {
-          "path": "frida_code_mode/session.py",
-          "line": 157,
-          "end_line": 170
+          "path": "frida_code_mode/android/server.py",
+          "line": 154,
+          "end_line": 210
         },
         {
-          "path": "frida_code_mode/session.py",
-          "line": 284,
-          "end_line": 305
-        },
-        {
-          "path": "frida_code_mode/session.py",
-          "line": 468,
-          "end_line": 550
+          "path": "frida_code_mode/runner.py",
+          "line": 147,
+          "end_line": 155
         }
       ]
     },
     {
-      "id": "transport",
+      "id": "ios-provision",
       "type": "backend",
-      "label": "Frida transport",
-      "sublabel": "USB, TCP or SSH",
+      "label": "iOS provisioning",
+      "sublabel": "IosServerManager via SSH",
+      "sources": [
+        {
+          "path": "frida_code_mode/ios/server.py",
+          "line": 63,
+          "end_line": 102
+        },
+        {
+          "path": "frida_code_mode/ios/server.py",
+          "line": 105,
+          "end_line": 124
+        }
+      ]
+    },
+    {
+      "id": "live-session",
+      "type": "backend",
+      "label": "Frida session and transport",
+      "sublabel": "USB \u00b7 TCP \u00b7 SSH \u00b7 iproxy",
       "sources": [
         {
           "path": "frida_code_mode/transport/__init__.py",
           "line": 25,
           "end_line": 49
-        }
-      ]
-    },
-    {
-      "id": "agent",
-      "type": "backend",
-      "label": "Target agent",
-      "sublabel": "GumJS in target process",
-      "sources": [
-        {
-          "path": "agent/src/runtime.ts",
-          "line": 284,
-          "end_line": 324
-        },
-        {
-          "path": "agent/src/runtime.ts",
-          "line": 375,
-          "end_line": 425
-        },
-        {
-          "path": "agent/src/runtime.ts",
-          "line": 427,
-          "end_line": 450
-        }
-      ]
-    },
-    {
-      "id": "rpc",
-      "type": "backend",
-      "label": "Query admission and RPC",
-      "sublabel": "One in-flight call per session",
-      "sources": [
-        {
-          "path": "frida_code_mode/mcp.py",
-          "line": 257,
-          "end_line": 296
         },
         {
           "path": "frida_code_mode/session.py",
-          "line": 350,
-          "end_line": 457
+          "line": 160,
+          "end_line": 182
         },
         {
-          "path": "frida_code_mode/_query.py",
-          "line": 105,
-          "end_line": 136
+          "path": "frida_code_mode/session.py",
+          "line": 371,
+          "end_line": 431
         }
       ]
     },
     {
-      "id": "events",
-      "type": "backend",
-      "label": "Session event queue",
-      "sublabel": "Parsed telemetry by generation",
+      "id": "android-target",
+      "type": "external",
+      "label": "Android device",
+      "sublabel": "Matching frida-server",
       "sources": [
         {
-          "path": "frida_code_mode/session.py",
-          "line": 314,
-          "end_line": 338
-        },
+          "path": "frida_code_mode/android/server.py",
+          "line": 199,
+          "end_line": 210
+        }
+      ]
+    },
+    {
+      "id": "ios-target",
+      "type": "external",
+      "label": "Jailbroken iOS device",
+      "sublabel": "Operator-managed by default",
+      "sources": [
         {
-          "path": "frida_code_mode/events.py",
-          "line": 68,
-          "end_line": 128
-        },
-        {
-          "path": "frida_code_mode/mcp.py",
-          "line": 600,
-          "end_line": 619
+          "path": "frida_code_mode/ios/server.py",
+          "line": 67,
+          "end_line": 102
         }
       ]
     }
   ],
   "connections": [
     {
-      "id": "mcp-compiler",
-      "from": "mcp",
-      "to": "compiler",
-      "label": "Compile TypeScript"
+      "id": "entry-host",
+      "from": "entry",
+      "to": "host",
+      "label": "Pass run configuration"
     },
     {
-      "id": "mcp-session",
-      "from": "mcp",
-      "to": "session",
-      "label": "Start, reload or close"
+      "id": "host-android",
+      "from": "host",
+      "to": "android-provision",
+      "label": "ensure_server enabled"
     },
     {
-      "id": "session-transport",
-      "from": "session",
-      "to": "transport",
-      "label": "Use device handle"
+      "id": "host-ios",
+      "from": "host",
+      "to": "ios-provision",
+      "label": "provision_ios enabled"
     },
     {
-      "id": "transport-agent",
-      "from": "transport",
-      "to": "agent",
-      "label": "Carry script and config"
+      "id": "host-session",
+      "from": "host",
+      "to": "live-session",
+      "label": "Open target session"
     },
     {
-      "id": "mcp-rpc",
-      "from": "mcp",
-      "to": "rpc",
-      "label": "Discover or invoke"
+      "id": "android-device",
+      "from": "android-provision",
+      "to": "android-target",
+      "label": "Install and verify via ADB"
     },
     {
-      "id": "rpc-agent",
-      "from": "rpc",
-      "to": "agent",
-      "label": "Call fcmQuery via Frida"
+      "id": "ios-device",
+      "from": "ios-provision",
+      "to": "ios-target",
+      "label": "Install and verify via SSH"
     },
     {
-      "id": "agent-events",
-      "from": "agent",
-      "to": "events",
-      "label": "Emit send() via Frida"
+      "id": "session-android",
+      "from": "live-session",
+      "to": "android-target",
+      "label": "Connect to Frida"
     },
     {
-      "id": "events-mcp",
-      "from": "events",
-      "to": "mcp",
-      "label": "Collect or drain"
+      "id": "session-ios",
+      "from": "live-session",
+      "to": "ios-target",
+      "label": "Connect to running server"
     }
   ],
   "cards": [
     {
-      "dot": "cyan",
-      "title": "Lifecycle",
+      "dot": "emerald",
+      "title": "Android",
       "items": [
-        "A managed session keeps its ID and PID through reload. A successful replacement or a rollback assigns a fresh script generation.",
-        "A reload with pending RPC returns busy. Startup verification can unload the candidate and reinstall the prior source and configuration."
+        "Managed Android runs enable ensure_server by default. The ADB manager provisions or checks the matching server before the session opens.",
+        "With ensure_server disabled, the selected transport connects to an existing server."
       ]
     },
     {
-      "dot": "emerald",
-      "title": "Queries and telemetry",
+      "dot": "cyan",
+      "title": "iOS",
       "items": [
-        "Discovery returns the active generation. Named queries require that generation and return a bounded JSON reply through Frida RPC to the caller.",
-        "send() telemetry is parsed and queued independently with the emitting generation. A valid agent_ready event enables query dispatch, while individual query prerequisites can still be pending."
+        "provision_ios is off by default. The selected transport reaches a server that is already running.",
+        "Explicit provisioning uses the configured SSH transport and a UID 0 account. The manager selects the rootful or rootless package and verifies the Frida endpoint."
       ]
     },
     {
       "dot": "amber",
-      "title": "Hook installation",
+      "title": "Live session",
       "items": [
-        "Early hooks run during script load. Deferred hooks use Java.perform, the ObjC main queue or the direct path.",
-        "agent_ready follows installer invocation, even when a sibling hook fails. Async installers settle independently. The Swift signal reports availability."
+        "Once connected, CodeModeSession spawns or attaches, loads one bundle, and attributes telemetry and RPC to its generation."
       ]
     }
   ]
