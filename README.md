@@ -34,6 +34,14 @@ Works with Claude Code, Antigravity, Cursor, and Gemini CLI over stdio (`frida-c
 }
 ```
 
+**Claude Code** users can skip the manual edit and register the server with one command:
+
+```bash
+claude mcp add frida-code-mode -- uvx --from "frida-code-mode[mcp]" frida-code-mode-mcp
+```
+
+Add `-s user` to make it available in every project, or `-s project` to write a committed `.mcp.json` that everyone cloning the repo shares.
+
 <details>
 <summary>MCP tools</summary>
 
