@@ -1,7 +1,7 @@
 {
   "name": "frida-code-mode",
   "displayName": "Frida Code Mode",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Write and hot-reload Frida 17 TypeScript instrumentation on Android and iOS via use_frida, with single-bundle bridge composition and frida-server recovery.",
   "author": {
     "name": "0x15k",

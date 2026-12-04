@@ -1,6 +1,6 @@
 {
   "name": "frida-code-mode-agent",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "description": "TypeScript Frida instrumentation agent runtime for frida-code-mode (Frida 17, frida-compile, single-bundle hook composition with attributable send() telemetry).",
   "type": "module",

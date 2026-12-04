@@ -1,6 +1,6 @@
 {
   "name": "frida-code-mode",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Frida 17 TypeScript Code Mode MCP server and skill (use_frida, hot-reload sessions, and frida-server lifecycle recovery).",
   "mcpServers": {
     "frida-code-mode": {

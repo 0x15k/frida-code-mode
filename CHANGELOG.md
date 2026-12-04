@@ -6,17 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
 ### Added
 
 - Discover optional descriptions and JSON Schemas for live queries with
   `call_export(describe=True)`.
 - Attach the host's script generation to telemetry so events can be attributed
   to the correct revision after a reload or rollback.
+- Document the stable Python, CLI, MCP, and agent wire contract, including
+  compatibility with existing 0.3 query bundles.
 
 ### Fixed
 
 - Keep MCP requests responsive during compilation and observation windows.
   Drains and reload verification serialize reads from the same event queue.
+- Use seconds when passing USB serial lookup timeouts to Frida. Reject
+  nonpositive spawn retry counts with a clear error.
+
+### Verification
+
+- Require full Python statement and branch coverage, including MCP wrappers.
+- Gate tagged builds on matching package metadata and the full test suite.
 
 ## [0.3.0] - 2026-12-03
 

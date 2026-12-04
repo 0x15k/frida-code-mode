@@ -1,6 +1,6 @@
 {
   "name": "frida-code-mode",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Stateful Frida 17 TypeScript Code Mode MCP server and skill (use_frida, single-bundle bridge composition, hot-reload sessions, and frida-server recovery).",
   "author": {
     "name": "0x15k",

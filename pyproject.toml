@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "frida-code-mode"
-version = "0.3.0"
+version = "1.0.0"
 description = "Write TypeScript Frida instrumentation, compile with frida-compile, run on device, and stream attributable send() telemetry. Generic CLI + library."
 readme = "README.md"
 requires-python = ">=3.10"

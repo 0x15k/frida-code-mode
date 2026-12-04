@@ -108,13 +108,27 @@ auto-provisioned by the tool (not pre-installed).
 The GIF under "Recorded MCP checks" shows a prior green Java-path run on an
 API-31 emulator.
 
+### 1.0.0 candidate acceptance
+
+The installed `1.0.0rc1` and `1.0.0` wheels, with the `mcp` extra, each passed
+42 USB checks on macOS. These checks covered a diagnostic fixture on the rooted Android API 30
+emulator and the Objective-C and Swift routes on a physical iPhone running
+iOS 16.7.16. Each target passed both spawn and attach, including attributed
+events, reload in the same PID, rollback, and close during a pending query.
+
+Both builds also attached to the Android fixture, received generation-tagged
+telemetry, and invoked a query over direct TCP using an ADB forward and over
+an SSH forward with host-key verification. Those transport checks used
+loopback endpoints on the test host. An additional iOS run verified that the
+candidate discovered and called queries from a 0.3 bundle.
+
 ### Host (Python)
 
 | Environment | Status | Evidence |
 |---|---|---|
-| Local unit suite (Python 3.13) | ✅ | 216 passed, 97.51% coverage (gate ≥95%) |
-| CI unit suite (Python 3.10 + 3.12) | ✅ | `ci.yml` Python job runs a `[3.10, 3.12]` matrix: ruff + pytest + coverage gate |
-| Python 3.10 floor | ✅ (CI) | enforced by the 3.10 CI leg; package uses no 3.11+ runtime features (no `tomllib`/`match`/`except*`). Not run on a local 3.10 interpreter. |
+| Local unit suite (macOS, Python 3.10, 3.12, 3.13) | Verified | 273 tests, 100% statements and branches, with the Node toolchain present |
+| Installed candidate wheel with MCP (Python 3.10 and 3.12) | Verified | CLI scaffolding, MCP tool discovery, and concurrent requests over stdio |
+| Hosted Linux and macOS CI (Python 3.10, 3.12, 3.13) | Configured | The CI and release workflows enforce full coverage. The local acceptance run did not push a hosted run. |
 
 ## Recorded MCP checks
 

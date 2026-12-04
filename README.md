@@ -48,7 +48,7 @@ The bundled plugin manifests use the same PyPI command. To try a checkout before
 
 ```bash
 python -m build
-uvx --from './dist/frida_code_mode-0.3.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
+uvx --from './dist/frida_code_mode-1.0.0-py3-none-any.whl[mcp]' frida-code-mode-mcp
 ```
 
 The MCP server uses the Python SDK v1. The `[mcp]` extra installs a compatible version.
@@ -180,8 +180,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 (cd agent && npm install)
 
 .venv/bin/ruff check .
-.venv/bin/pytest --cov=frida_code_mode
-(cd agent && npm run typecheck && npm run build)
+.venv/bin/python -m pytest
+(cd agent && npm run typecheck && npm test && npm run build)
 ```
 
 Real-device validation steps: [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md).
