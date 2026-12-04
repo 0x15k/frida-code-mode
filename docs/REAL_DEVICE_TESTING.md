@@ -89,10 +89,22 @@ Verified 2026-12-03 on a jailbroken iPhone (iOS 16.7.16, arm64) with Frida
 | Stale-generation guard | ✅ | a call pinned to the pre-reload generation was rejected with `stale_generation` |
 | No-query bundle | ✅ | an agent without `queries` reported `unsupported_bundle` on discovery |
 
-### Android — rooted device/emulator
+### Android — rooted emulator
 
-Not re-verified in this cycle: no `adb` device or AVD was attached. Run the Steps
-above against a Google-APIs AVD (`adb root`) or a rooted device to fill this row.
+Verified 2026-12-03 on a rooted Google-APIs AVD (Android 11 / API 30, arm64-v8a,
+`adb root`) with Frida 17.30.0, `--transport usb`. Target: AOSP
+`com.android.settings`; serial supplied via `--serial`. `frida-server` was
+auto-provisioned by the tool (not pre-installed).
+
+| Capability | Status | Evidence |
+|---|---|---|
+| frida-server provisioning | ✅ | downloaded, pushed, and started the arm64 server automatically; protocol round-trip answered |
+| Spawn (early hook, pre-resume) | ✅ | 24 events / 22 attributed `hook_hit`, 0 errors; intercepts from `boot.art`, `Settings.apk`, dex/art loads upward |
+| Attach (running process) | ✅ | `hook_installed` + `agent_ready` into the live PID, 0 errors |
+| Hot-reload (same PID) | ✅ | agent A→B swapped in one PID with a changed generation, no respawn |
+| Live-query discovery + invocation | ✅ | discovery `[modules, ping]`; `ping([1,2,"x"])` echoed; `modules()` → `{count:269}` |
+| Stale-generation guard | ✅ | pre-reload generation rejected with `stale_generation` |
+
 The GIF under "Recorded MCP checks" shows a prior green Java-path run on an
 API-31 emulator.
 
