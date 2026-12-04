@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event, Thread
+from threading import Event, RLock, Thread
 from uuid import UUID
 
 import pytest
@@ -722,3 +724,128 @@ def test_close_is_idempotent_and_swallows_teardown_errors(tmp_path, monkeypatch)
     session.close()
     assert session._closed is True
     session.close()
+
+
+def test_reload_retains_first_startup_error(tmp_path):
+    initial = _counter_script(1)
+    rejected = FakeScript(
+        "invalid candidate",
+        emissions=[
+            {"type": "error", "description": "first startup failure"},
+            {"type": "error", "description": "another startup failure"},
+        ],
+    )
+    restored = _counter_script(1)
+    session, agent = _open_counter(tmp_path, initial, rejected, restored)
+
+    with pytest.raises(AgentReloadError, match="first startup failure") as failure:
+        session.reload(agent, label=_COUNTER_LABEL, startup_timeout=0.2)
+
+    assert failure.value.rolled_back and failure.value.previous_active
+    assert restored.loaded
+    assert [event.data["description"] for event in session.drain() if event.kind == EventKind.FRIDA_ERROR] == [
+        "first startup failure", "another startup failure",
+    ]
+
+
+def test_unload_of_unknown_label_keeps_the_active_script(tmp_path):
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    original_revision = session.active_revision(label=_COUNTER_LABEL)
+
+    session.unload("other-label")
+
+    assert session.active_revision(label=_COUNTER_LABEL) == original_revision
+    assert script.loaded and not script.unloaded
+
+
+def test_unbounded_stream_ends_on_session_close(tmp_path):
+    session, _ = _open_counter(tmp_path, _counter_script(1))
+    observer = session.stream()
+    assert next(observer).kind == EventKind.AGENT_READY
+
+    session.close()
+
+    with pytest.raises(StopIteration):
+        next(observer)
+
+
+def test_completed_export_respects_the_final_lock_deadline(tmp_path):
+    class LockWithContendedFinalAcquire:
+        def __init__(self):
+            self._lock = RLock()
+
+        def acquire(self, *, blocking=True, timeout=-1):
+            if timeout != -1:
+                return False
+            return self._lock.acquire(blocking=blocking)
+
+        def release(self):
+            self._lock.release()
+
+        def __enter__(self):
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, *_args):
+            self._lock.release()
+
+    script = _counter_script(1)
+    session, _ = _open_counter(tmp_path, script)
+    generation, _ = session.active_revision(label=_COUNTER_LABEL)
+    session._lock = LockWithContendedFinalAcquire()
+
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(label=_COUNTER_LABEL, name="readCounter", expected_generation=generation)
+
+    assert rejected.value.code == "timeout"
+    assert script.query_calls == (("readCounter", "[]"),)
+    assert session._pending_export is None
+
+
+def test_reload_discards_only_old_events_and_requires_current_wire_readiness(tmp_path):
+    wrong_version = {
+        "type": "send",
+        "payload": {"_fcm": {"v": 2, "kind": "agent_ready", "hook": None, "seq": 1, "ts": 1}},
+    }
+    replacement = FakeScript("replacement", emissions=[wrong_version], query_dispatcher=lambda *_: {})
+    session, agent = _open_counter(tmp_path, _counter_script(1), replacement)
+
+    session.reload(agent, label=_COUNTER_LABEL, startup_timeout=0.01, discard_pending_events=True)
+
+    generation, _ = session.active_revision(label=_COUNTER_LABEL)
+    assert [(event.kind, event.generation) for event in session.drain()] == [
+        (EventKind.AGENT_READY, generation),
+    ]
+    with pytest.raises(ExportCallError) as rejected:
+        session.call_export(label=_COUNTER_LABEL)
+    assert rejected.value.code == "agent_not_ready"
+    assert replacement.query_calls == ()
+
+
+def test_spawn_requires_a_positive_attempt_count():
+    device = FakeDevice()
+    with pytest.raises(ValueError, match="spawn_attempts must be positive"):
+        CodeModeSession(device, _spawn_target()).open(spawn_attempts=0)
+    assert device.spawned == []
+
+
+def test_spawn_rejects_a_noninteger_attempt_count():
+    device = FakeDevice()
+    with pytest.raises(TypeError):
+        CodeModeSession(device, _spawn_target()).open(spawn_attempts=float("inf"))
+    assert device.spawned == []
+
+
+def test_fake_sessions_can_be_created_without_the_native_binding(monkeypatch):
+    name = "frida_code_mode._session_without_native_binding"
+    spec = importlib.util.spec_from_file_location(name, session_module.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setitem(sys.modules, "frida", None)
+    spec.loader.exec_module(module)
+
+    with module.CodeModeSession(FakeDevice(), _spawn_target()).open() as session:
+        assert session.pid is not None
+        assert not module._is_frida_exc(RuntimeError(), "TimedOutError")

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import lzma
+import sys
+from unittest.mock import Mock
+from urllib.error import URLError
 
 import pytest
 
@@ -322,3 +325,64 @@ def test_recover_force_replaces_running_server(tmp_path):
     status = manager.recover(version="17.30.0", start_timeout=3.0)
     assert status.running is True
     assert state["killed"] is True
+
+
+@pytest.mark.parametrize("serial", [None, "fixture-device"])
+def test_default_probe_uses_a_bounded_binding_timeout(monkeypatch, serial):
+    listening = "  0: 0100007F:69A2 00000000:0000 0A 00000000:00000000\n"
+    adb = AdbClient(serial, runner=make_adb_runner({"/proc/net/tcp": listening}))
+    binding = Mock()
+    get_device = binding.get_device if serial else binding.get_usb_device
+    get_device.return_value.query_system_parameters.return_value = {"access": "full"}
+    monkeypatch.setitem(sys.modules, "frida", binding)
+
+    assert server_module._default_probe(adb) is True
+    if serial:
+        get_device.assert_called_once_with(serial, timeout=5)
+    else:
+        get_device.assert_called_once_with(timeout=5)
+    get_device.return_value.enumerate_processes.assert_called_once_with()
+
+
+def test_status_does_not_report_malformed_server_versions():
+    adb = _adb({"ls /data/local/tmp/frida-server": "frida-server", "--version": "unknown"})
+    status = FridaServerManager(adb).status()
+    assert status.installed is True
+    assert status.version is None
+
+
+def test_stopping_a_stubborn_server_does_not_poll_forever(monkeypatch):
+    adb = Mock()
+    adb.list_process_names.return_value = ["frida-server"]
+    sleep = Mock()
+    monkeypatch.setattr(server_module.time, "sleep", sleep)
+
+    FridaServerManager(adb)._stop()
+
+    adb.shell.assert_called_once_with("killall frida-server", root=True)
+    assert adb.list_process_names.call_count == sleep.call_count == 10
+
+
+def test_host_version_falls_back_to_release_when_binding_metadata_is_absent(monkeypatch):
+    metadata = server_module.importlib_metadata
+    monkeypatch.setattr(metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida")))
+    monkeypatch.setattr(server_module, "latest_frida_version", lambda: "17.2.0")
+
+    assert resolve_target_version() == "17.2.0"
+
+
+@pytest.mark.parametrize("operation", ["lookup", "download", "decompress"])
+def test_server_fetch_reports_source_failures(operation, tmp_path, monkeypatch):
+    request = Mock(return_value=_Resp(b"invalid compressed binary"))
+    if operation != "decompress":
+        request.side_effect = URLError("fixture connection failed")
+    monkeypatch.setattr(server_module.urllib.request, "urlopen", request)
+
+    if operation == "lookup":
+        with pytest.raises(FridaServerError, match="Could not resolve latest frida version"):
+            latest_frida_version()
+    else:
+        error = "Could not download frida-server" if operation == "download" else "is not valid .xz"
+        with pytest.raises(FridaServerError, match=error):
+            _default_fetch("17.2.0", "arm64", tmp_path)
+        assert list(tmp_path.iterdir()) == []

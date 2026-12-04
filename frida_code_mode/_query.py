@@ -11,7 +11,7 @@ from .errors import ExportCallError
 
 try:
     import frida
-except ImportError:  # pragma: no cover - Frida is needed only for real sessions
+except ImportError:  # Frida is needed only for real sessions.
     frida = None
 
 JSONValue: TypeAlias = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]

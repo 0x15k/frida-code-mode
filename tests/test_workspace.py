@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from subprocess import CompletedProcess
+from unittest.mock import Mock
 
 import pytest
 
+import frida_code_mode.workspace as workspace_module
 from frida_code_mode.errors import ToolchainNotFoundError
 from frida_code_mode.workspace import (
     ensure_managed_workspace,
@@ -52,17 +54,89 @@ def test_scaffold_workspace_respects_overwrite_and_install_deps(tmp_path):
     assert "runHooks" in custom.read_text()
 
 
-def test_ensure_managed_workspace_symlinks_existing_agent_node_modules(tmp_path):
+@pytest.mark.parametrize("repo_override", [None, "explicit"])
+def test_ensure_managed_workspace_symlinks_existing_agent_node_modules(
+    tmp_path, monkeypatch, repo_override
+):
     fake_agent = tmp_path / "agent"
     fc_bin = fake_agent / "node_modules" / ".bin" / "frida-compile"
     fc_bin.parent.mkdir(parents=True)
     fc_bin.write_text("#!/bin/sh\n")
 
+    monkeypatch.setattr(workspace_module, "__file__", str(tmp_path / "frida_code_mode" / "workspace.py"))
     ws = tmp_path / "cached-ws"
-    result = ensure_managed_workspace(ws, repo_agent_dir=fake_agent)
+    result = ensure_managed_workspace(ws, repo_agent_dir=fake_agent if repo_override else None)
     assert result == ws.resolve()
     assert (ws / "node_modules").is_symlink()
     assert (ws / "node_modules" / ".bin" / "frida-compile").exists()
+
+
+def test_scaffold_defaults_to_running_npm_from_the_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace_module.shutil, "which", Mock(return_value="fixture-npm"))
+    run = Mock(return_value=CompletedProcess([], 0, stdout="", stderr=""))
+    monkeypatch.setattr(workspace_module.subprocess, "run", run)
+    target = tmp_path / "workspace"
+
+    assert scaffold_workspace(target, install_deps=True) == target
+    run.assert_called_once_with(
+        ["fixture-npm", "install", "--no-audit", "--no-fund"],
+        cwd=str(target), capture_output=True, text=True, check=False,
+    )
+
+
+def test_scaffold_reports_missing_npm(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace_module.shutil, "which", Mock(return_value=None))
+    npm = Mock()
+    with pytest.raises(ToolchainNotFoundError, match="npm not found on PATH"):
+        scaffold_workspace(tmp_path / "workspace", install_deps=True, npm_runner=npm)
+    npm.assert_not_called()
+
+
+def test_managed_workspace_reuses_compiler_and_refreshes_present_template_files(tmp_path, monkeypatch):
+    template = tmp_path / "template"
+    source = template / "src"
+    source.mkdir(parents=True)
+    (source / "runtime.ts").write_text("// bundled runtime")
+    monkeypatch.setattr(workspace_module, "TEMPLATE_DIR", template)
+    target = tmp_path / "workspace"
+    runtime = target / "src" / "runtime.ts"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("// stale runtime")
+    compiler = target / "node_modules" / ".bin" / "frida-compile"
+    compiler.parent.mkdir(parents=True)
+    compiler.touch()
+    npm = Mock()
+
+    assert ensure_managed_workspace(target, npm_runner=npm) == target
+    assert runtime.read_text() == "// bundled runtime"
+    assert not (target / "package.json").exists()
+    npm.assert_not_called()
+
+
+@pytest.mark.parametrize("condition", ["existing-directory", "symlink-error", "compiler-disappears"])
+def test_managed_workspace_falls_back_to_npm_when_reuse_fails(tmp_path, monkeypatch, condition):
+    agent = tmp_path / "agent"
+    compiler = agent / "node_modules" / ".bin" / "frida-compile"
+    compiler.parent.mkdir(parents=True)
+    compiler.touch()
+    target = tmp_path / "workspace"
+    symlink = workspace_module.os.symlink
+
+    def link(source, destination, *, target_is_directory=False):
+        if condition == "symlink-error":
+            raise OSError("symlinks unavailable")
+        assert condition == "compiler-disappears"
+        symlink(source, destination, target_is_directory=target_is_directory)
+        compiler.unlink()
+
+    if condition == "existing-directory":
+        (target / "node_modules").mkdir(parents=True)
+    monkeypatch.setattr(workspace_module.os, "symlink", link)
+    monkeypatch.setattr(workspace_module.shutil, "which", Mock(return_value="fixture-npm"))
+    npm = Mock(return_value=CompletedProcess([], 0, stdout="", stderr=""))
+
+    assert ensure_managed_workspace(target, repo_agent_dir=agent, npm_runner=npm) == target
+    npm.assert_called_once_with(["fixture-npm", "install", "--no-audit", "--no-fund"], target)
 
 
 def test_ensure_managed_workspace_runs_npm_and_surfaces_failure(tmp_path):

@@ -35,16 +35,17 @@ class LocalUsbTransport(Transport):
         if self._frida is None:
             try:
                 import frida
-            except ImportError as exc:  # pragma: no cover - environment-specific
+            except ImportError as exc:
                 raise TransportError("Frida Python bindings are not installed") from exc
             self._frida = frida
         return self._frida
 
     def _resolve(self) -> Any:
         frida = self._load_frida()
+        timeout = self._timeout_ms / 1000
         if self._serial:
-            return frida.get_device(self._serial, timeout=self._timeout_ms)
-        return frida.get_usb_device(timeout=max(1, self._timeout_ms // 1000))
+            return frida.get_device(self._serial, timeout=timeout)
+        return frida.get_usb_device(timeout=max(1, timeout))
 
     @property
     def endpoint(self) -> str | None:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import runpy
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,7 +16,7 @@ import frida_code_mode.transport as transport_pkg
 from frida_code_mode import cli
 from frida_code_mode.android.adb import AdbDevice
 from frida_code_mode.compiler import CompiledAgent
-from frida_code_mode.errors import CompilationError
+from frida_code_mode.errors import CompilationError, FridaServerError
 from frida_code_mode.events import EventKind, HookEvent
 from frida_code_mode.runner import RunResult
 from frida_code_mode.session import SessionStats
@@ -73,6 +75,57 @@ def test_cmd_devices_handles_none(monkeypatch, capsys):
     rc = cli._cmd_devices(cli.build_parser().parse_args(["devices"]))
     assert rc == 0
     assert "No adb devices" in capsys.readouterr().out
+
+
+def test_devices_reports_status_without_version_and_unavailable_devices(monkeypatch, capsys):
+    monkeypatch.setattr(android_pkg, "list_devices", lambda: [
+        AdbDevice("connected-fixture", "device"),
+        AdbDevice("unreachable-fixture", "device"),
+        AdbDevice("offline-fixture", "offline"),
+    ])
+    adb = Mock(side_effect=lambda serial: serial)
+
+    def status(serial):
+        if serial == "unreachable-fixture":
+            raise FridaServerError("probe failed")
+        return android_pkg.FridaServerStatus(installed=True, running=False, version=None)
+
+    manager = Mock(side_effect=lambda serial: Mock(**{"status.side_effect": lambda: status(serial)}))
+    monkeypatch.setattr(android_pkg, "AdbClient", adb)
+    monkeypatch.setattr(android_pkg, "FridaServerManager", manager)
+
+    assert cli.main(["devices"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "connected-fixture\tdevice\tfrida-server=installed",
+        "unreachable-fixture\tdevice\tfrida-server=?(probe failed)",
+        "offline-fixture\toffline",
+    ]
+    assert [c.args[0] for c in adb.call_args_list] == ["connected-fixture", "unreachable-fixture"]
+
+
+def test_server_forwards_requested_serial_version_and_force(monkeypatch, capsys):
+    adb = Mock()
+    manager = Mock()
+    manager.return_value.ensure.return_value = android_pkg.FridaServerStatus(
+        installed=True, running=True, version="17.2.0",
+    )
+    monkeypatch.setattr(android_pkg, "AdbClient", adb)
+    monkeypatch.setattr(android_pkg, "FridaServerManager", manager)
+
+    assert cli.main(["server", "--serial", "fixture-device", "--version", "17.2.0", "--force"]) == 0
+    adb.assert_called_once_with("fixture-device")
+    manager.assert_called_once_with(adb.return_value)
+    manager.return_value.ensure.assert_called_once_with(version="17.2.0", force=True)
+    assert capsys.readouterr().out == "frida-server ready: version=17.2.0 running=True\n"
+
+
+def test_default_project_uses_managed_workspace_in_installed_layout(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "frida_code_mode" / "cli.py"))
+    workspace = Mock(return_value=tmp_path / "managed")
+    monkeypatch.setattr(cli, "ensure_managed_workspace", workspace)
+
+    assert cli._project_dir(None) == tmp_path / "managed"
+    workspace.assert_called_once_with(repo_agent_dir=None)
 
 
 def test_main_compile_reports_artifact(monkeypatch, capsys, tmp_path):
@@ -149,6 +202,43 @@ def test_main_run_streams_events_and_reports_summary(monkeypatch, capsys, tmp_pa
     assert summary["summary"] is True
     assert summary["package"] == package
     assert summary["events"] == summary["hits"] == summary["stats"]["events"] == 1
+
+
+@pytest.mark.parametrize(
+    ("entry", "flags", "output"),
+    [
+        ("probe.ts", [], "build/probe.js"),
+        ("probe.js", ["--force-compile", "--output", "compiled.js"], "compiled.js"),
+    ],
+)
+def test_run_compiles_source_or_forced_javascript(monkeypatch, tmp_path, entry, flags, output):
+    artifact = tmp_path / "agent.js"
+    artifact.write_text("// built agent")
+    compiled = CompiledAgent.from_path(artifact, tmp_path / entry)
+    compiler = Mock()
+    compiler.return_value.compile.return_value = compiled
+    monkeypatch.setattr(cli, "HookCompiler", compiler)
+    runner = Mock()
+    runner.return_value.run.return_value = RunResult(package="com.example.target", agent_sha256=None)
+    monkeypatch.setattr(runner_pkg, "CodeModeRunner", runner)
+
+    assert cli.main([
+        "run", entry, "--package", "com.example.target", "--project", str(tmp_path), *flags,
+    ]) == 0
+    expected = Path(output) if flags else tmp_path / output
+    compiler.return_value.compile.assert_called_once_with(entry, expected, typecheck=True)
+    assert runner.return_value.run.call_args.args[1] == compiled.path
+
+
+def test_cli_module_exits_with_command_status(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["frida-code-mode", "devices"])
+    monkeypatch.setattr(android_pkg, "list_devices", lambda: [])
+
+    with pytest.warns(RuntimeWarning, match="found in sys.modules"), pytest.raises(SystemExit) as exit:
+        runpy.run_module("frida_code_mode.cli", run_name="__main__")
+
+    assert exit.value.code == 0
+    assert capsys.readouterr().out == "No adb devices found.\n"
 
 
 def test_main_init_and_exec(monkeypatch, capsys, tmp_path):

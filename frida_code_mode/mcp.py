@@ -49,9 +49,9 @@ def load_frida_use_skill() -> str:
     if _BUNDLED_SKILL_PATH.exists():
         return _BUNDLED_SKILL_PATH.read_text(encoding="utf-8")
     repo_skill = Path(__file__).resolve().parent.parent / "skills" / "frida-use" / "SKILL.md"
-    if repo_skill.exists():  # pragma: no cover - fallback when running from source
+    if repo_skill.exists():
         return repo_skill.read_text(encoding="utf-8")
-    return ""  # pragma: no cover
+    return ""
 
 
 def _run_config(
@@ -649,10 +649,10 @@ def _resolve_workspace() -> Path:
     repo_agent = Path(__file__).resolve().parent.parent / "agent"
     if (repo_agent / "package.json").exists():
         return ensure_managed_workspace(repo_agent_dir=repo_agent)
-    return ensure_managed_workspace(repo_agent_dir=None)  # pragma: no cover - installed-wheel layout
+    return ensure_managed_workspace(repo_agent_dir=None)
 
 
-def build_server(controller: McpController | None = None) -> Any:  # pragma: no cover
+def build_server(controller: McpController | None = None) -> Any:
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
@@ -838,9 +838,9 @@ def build_server(controller: McpController | None = None) -> Any:  # pragma: no 
     return server
 
 
-def main() -> None:  # pragma: no cover
+def main() -> None:
     build_server().run()
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     main()

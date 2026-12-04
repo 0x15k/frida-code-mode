@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from threading import Timer
+from types import SimpleNamespace
 
+import frida_code_mode.repl as repl_module
 from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import Platform, TargetConfig
 from frida_code_mode.events import EventKind
@@ -63,6 +66,67 @@ def test_repl_builds_reloads_resumes_and_streams(tmp_path):
     assert reloads and reloads[0][1] is None  # first reload succeeded
     assert any(e.kind == EventKind.HOOK_HIT and e.hook == "native-open" for e in seen)
     session.close()
+
+
+def test_repl_reloads_source_edits_without_watching_its_own_output(tmp_path, monkeypatch):
+    entry = tmp_path / "entry.ts"
+    entry.write_text("// original source")
+    out = tmp_path / "compiled.js"
+    compiler = _FakeCompiler(out)
+    compiler.project_dir = tmp_path
+    device = FakeDevice(scripts=[FakeScript("// first"), FakeScript("// second")])
+    session = CodeModeSession(device, _target())
+    session.open()
+    current = 0
+    original_mtime = entry.stat().st_mtime_ns
+
+    def poll(seconds):
+        nonlocal current
+        current += seconds
+        if current == 1:
+            entry.write_text("// changed source")
+            os.utime(entry, ns=(original_mtime, original_mtime + 2_000_000_000))
+
+    monkeypatch.setattr(repl_module, "time", SimpleNamespace(monotonic=lambda: current, sleep=poll))
+    reloads = []
+    repl = WatchRepl(
+        compiler, session,
+        entry=str(entry), output=out.name, watch_paths=[tmp_path, entry],
+        startup_timeout=0.01, on_reload=lambda label, error: reloads.append((label, error)),
+    )
+    try:
+        assert repl.run(poll_interval=1, max_seconds=3)
+        assert compiler.calls == 2
+        assert reloads == [("repl-agent", None), ("repl-agent", None)]
+        assert device.resumed == [4242]
+        assert out.read_text() == "// build 2"
+    finally:
+        session.close()
+
+
+def test_source_versions_tolerates_a_file_disappearing_between_checks(tmp_path, monkeypatch):
+    stable = tmp_path / "stable.ts"
+    stable.touch()
+    disappearing = tmp_path / "disappearing.js"
+    disappearing.touch()
+    (tmp_path / "not-a-source.ts").mkdir()
+    original_stat = Path.stat
+    expected_mtime = stable.stat().st_mtime_ns
+    disappearing_checks = 0
+
+    def stat(path, *args, **kwargs):
+        nonlocal disappearing_checks
+        if path == disappearing:
+            disappearing_checks += 1
+            if disappearing_checks == 2:
+                disappearing.unlink()
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert repl_module._source_versions([tmp_path], tmp_path / "build.js") == {
+        stable: expected_mtime,
+    }
+    assert not disappearing.exists()
 
 
 def test_repl_reports_compile_error_without_crashing(tmp_path):

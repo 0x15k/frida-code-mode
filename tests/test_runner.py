@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from unittest.mock import Mock
+
+import pytest
+
+import frida_code_mode.android as android_pkg
+import frida_code_mode.runner as runner_pkg
+from frida_code_mode.compiler import CompiledAgent
 from frida_code_mode.config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
 from frida_code_mode.events import EventKind
 from frida_code_mode.runner import CodeModeRunner
@@ -59,6 +66,8 @@ def test_runner_end_to_end_with_fakes(tmp_path):
     assert result.package == "com.sample.app"
     assert len(result.hits()) == 1
     assert result.hits()[0].hook == "native-open"
+    assert result.by_hook("native-open") == result.hits()
+    assert result.by_hook("another-hook") == []
     assert any(e.kind == EventKind.AGENT_READY for e in result.events)
 
 
@@ -118,3 +127,46 @@ def test_runner_invokes_server_manager_when_enabled(tmp_path):
     )
     runner.run(config, str(agent))
     assert ensured["called"] == "17.2.0"
+
+
+def test_runner_compile_requires_project_and_forwards_options(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="agent_project_dir is required"):
+        CodeModeRunner().compile("main.ts", "build/main.js")
+
+    output = tmp_path / "main.js"
+    output.write_text("// compiled agent")
+    artifact = CompiledAgent.from_path(output, tmp_path / "main.ts")
+    compiler = Mock()
+    compiler.return_value.compile.return_value = artifact
+    monkeypatch.setattr(runner_pkg, "HookCompiler", compiler)
+
+    runner = CodeModeRunner(agent_project_dir=tmp_path)
+    assert runner.compile("main.ts", "main.js", typecheck=False) is artifact
+    compiler.assert_called_once_with(tmp_path)
+    compiler.return_value.compile.assert_called_once_with("main.ts", "main.js", typecheck=False)
+
+
+def test_runner_default_server_manager_uses_usb_serial_and_reports_artifact(tmp_path, monkeypatch):
+    adb = Mock()
+    manager = Mock()
+    monkeypatch.setattr(android_pkg, "AdbClient", adb)
+    monkeypatch.setattr(android_pkg, "FridaServerManager", manager)
+    device = FakeDevice(scripts=[FakeScript("// fixture")])
+    transport = _FakeTransport(device)
+    output = tmp_path / "agent.js"
+    output.write_text("// compiled agent")
+    artifact = CompiledAgent.from_path(output, tmp_path / "agent.ts")
+    config = RunConfig(
+        target=TargetConfig(platform=Platform.ANDROID, package="com.example.target"),
+        transport=TransportConfig(kind=TransportKind.USB, serial="fixture-device"),
+        duration=0.01,
+        frida_version="17.2.0",
+        expected_sha256=artifact.sha256,
+    )
+
+    result = CodeModeRunner(transport_factory=lambda *args, **kwargs: transport).run(config, artifact)
+    adb.assert_called_once_with("fixture-device")
+    manager.assert_called_once_with(adb.return_value)
+    manager.return_value.ensure.assert_called_once_with(version="17.2.0")
+    assert result.agent_sha256 == artifact.sha256
+    assert transport.stopped

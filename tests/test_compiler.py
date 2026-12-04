@@ -210,6 +210,19 @@ def test_compile_with_absolute_entry_outside_project(tmp_path):
     assert agent.source_entry == entry
 
 
+@pytest.mark.parametrize("options", [{"typecheck": False}, {"compress": False}])
+def test_compile_can_disable_compression(options, tmp_path):
+    (tmp_path / "entry.ts").write_text("export const counter = 1;")
+    captured: dict = {}
+    compiler = HookCompiler(
+        tmp_path, resolver=lambda _: ["frida-compile"], runner=_writing_runner(captured)
+    )
+
+    agent = compiler.compile("entry.ts", "bundle.js", **options)
+
+    assert captured["cmd"] == ["frida-compile", "entry.ts", "-o", str(agent.path)]
+
+
 def test_resolve_entry_absolute_missing_raises(tmp_path):
     comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"])
     with pytest.raises(CompilationError, match="Hook entry not found"):

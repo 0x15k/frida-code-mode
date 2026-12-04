@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from subprocess import CompletedProcess
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 
+import frida_code_mode.android.adb as adb_module
 from frida_code_mode.android.adb import AdbClient, AdbDevice, get_single_device, list_devices
 from frida_code_mode.errors import FridaServerError
 
@@ -71,3 +73,13 @@ def test_push_reports_adb_failure(tmp_path):
     adb = AdbClient(serial, adb_path=adb_path, runner=runner)
     with pytest.raises(FridaServerError, match="^adb push failed: permission denied$"):
         adb.push(local, remote)
+
+
+def test_default_runner_executes_adb_without_a_device_selector(tmp_path, monkeypatch):
+    adb = str(tmp_path / "adb")
+    argv = [adb, "shell", "getprop ro.product.cpu.abi"]
+    run = Mock(return_value=CompletedProcess(argv, 0, stdout="arm64-v8a\n"))
+    monkeypatch.setattr(adb_module.subprocess, "run", run)
+
+    assert AdbClient(adb_path=adb).getprop("ro.product.cpu.abi") == "arm64-v8a"
+    run.assert_called_once_with(argv, capture_output=True, text=True, check=False)

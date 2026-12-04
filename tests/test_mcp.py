@@ -10,8 +10,10 @@ import asyncio
 import importlib
 import inspect
 import json
+import runpy
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from threading import Event
 from types import ModuleType
@@ -432,7 +434,10 @@ def _record_mcp_tools(monkeypatch, ctrl):
             return record
 
         def resource(self, _uri):
-            return lambda function: function
+            def record(function):
+                tools[_uri] = function
+                return function
+            return record
 
     module = ModuleType("mcp.server.fastmcp")
     module.FastMCP = RecordingFastMCP
@@ -593,7 +598,126 @@ def test_mcp_generation_survives_compile_failure_and_changes_on_rollback(tmp_pat
 
 def test_load_frida_use_skill_falls_back_when_bundled_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_module, "_BUNDLED_SKILL_PATH", tmp_path / "absent" / "frida_use.md")
-    assert isinstance(load_frida_use_skill(), str)
+    monkeypatch.setattr(mcp_module, "__file__", str(tmp_path / "frida_code_mode" / "mcp.py"))
+    assert load_frida_use_skill() == ""
+    repo_skill = tmp_path / "skills" / "frida-use" / "SKILL.md"
+    repo_skill.parent.mkdir(parents=True)
+    repo_skill.write_text("Fixture instructions", encoding="utf-8")
+    assert load_frida_use_skill() == "Fixture instructions"
+
+
+def test_server_requires_optional_mcp_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", None)
+    with pytest.raises(RuntimeError, match="The MCP server needs"):
+        build_server()
+
+
+def test_running_mcp_as_module_starts_the_server(monkeypatch):
+    calls = []
+    module = ModuleType("mcp.server.fastmcp")
+
+    class FastMCP:
+        def __init__(self, name):
+            calls.append(name)
+
+        def tool(self):
+            return lambda function: function
+
+        def resource(self, _uri):
+            return lambda function: function
+
+        def run(self):
+            calls.append("run")
+
+    module.FastMCP = FastMCP
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", module)
+    monkeypatch.delitem(sys.modules, "frida_code_mode.mcp")
+    runpy.run_module("frida_code_mode.mcp", run_name="__main__")
+    assert calls == ["frida-code-mode", "run"]
+
+
+def test_registered_tools_forward_calls_and_return_json(monkeypatch, tmp_path):
+    captured = []
+
+    class Controller:
+        def list_devices(self):
+            return [{"state": "device"}]
+
+        def ensure_server(self, **kwargs):
+            captured.append(kwargs)
+            return {"running": True}
+
+        def compile_hook(self, entry, output, **kwargs):
+            return {"entry": entry, "output": output, **kwargs}
+
+        def use_frida(self, **kwargs):
+            return kwargs
+
+        def drain_session(self, session_id, **kwargs):
+            return {"session_id": session_id, **kwargs}
+
+        def list_sessions(self):
+            return [{"session_id": "fixture"}]
+
+    monkeypatch.setattr(mcp_module, "_default_project_dir", lambda: tmp_path)
+    tools = _record_mcp_tools(monkeypatch, Controller())
+
+    async def verify():
+        assert json.loads(tools["list_devices"]()) == [{"state": "device"}]
+        assert json.loads(tools["ensure_server"](version="17.0.0", force=True)) == {"running": True}
+        assert captured == [{"serial": None, "version": "17.0.0", "force": True}]
+        assert "frida-java-bridge" in tools["skill://frida-code-mode/frida-use/SKILL.md"]()
+        for project in (None, str(tmp_path)):
+            compiled = await _invoke_mcp_tool(tools["compile_hook"], "counter.ts", "counter.js", project)
+            assert compiled == {"entry": "counter.ts", "output": "counter.js", "project": str(tmp_path)}
+            run = await _invoke_mcp_tool(tools["run_hook"], "counter.ts", _TARGET, project=project)
+            assert (run["entry"], run["package"], run["project"]) == ("counter.ts", _TARGET, str(tmp_path))
+        run = await _invoke_mcp_tool(tools["use_frida"], package=_TARGET, code="fixture", keep_alive=True)
+        assert (run["package"], run["code"], run["keep_alive"]) == (_TARGET, "fixture", True)
+        assert await _invoke_mcp_tool(tools["drain_session"], "fixture", 0.125, 3) == {
+            "session_id": "fixture", "duration": 0.125, "max_events": 3,
+        }
+        assert await _invoke_mcp_tool(tools["list_sessions"]) == [{"session_id": "fixture"}]
+
+    asyncio.run(verify())
+
+
+def test_managed_drain_cannot_consume_candidate_startup_failure(monkeypatch, tmp_path):
+    entered, release, draining = Event(), Event(), Event()
+    candidate = FakeScript("candidate", emissions=[
+        {"type": "error", "description": "Candidate startup failed"},
+    ])
+    emit = candidate.load
+
+    def hold_after_emitting():
+        emit()
+        entered.set()
+        assert release.wait(2)
+
+    monkeypatch.setattr(candidate, "load", hold_after_emitting)
+    ctrl = _counter_controller(tmp_path, FakeScript("first"), candidate, FakeScript("restored"))
+    started = _start_counter(ctrl, _counter_entry(tmp_path, "first"))
+    sid = started["session_id"]
+
+    def drain():
+        draining.set()
+        return ctrl.drain_session(sid, duration=0.02)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replacement = pool.submit(ctrl.use_frida, session_id=sid, description="Reload",
+                                  entry=_counter_entry(tmp_path, "candidate"), duration=0.02)
+        try:
+            assert entered.wait(1)
+            pending_drain = pool.submit(drain)
+            assert draining.wait(1)
+            with pytest.raises(FutureTimeoutError):
+                pending_drain.result(timeout=0.15)
+        finally:
+            release.set()
+        outcome = replacement.result(timeout=1)
+        assert outcome["rolled_back"] and outcome["error"] == "Candidate startup failed (rolled back)"
+        assert pending_drain.result(timeout=1)["events"] == []
+    assert ctrl.close_session(sid)["ok"]
 
 
 def test_default_android_factories_build_helpers():
@@ -611,16 +735,22 @@ def test_default_list_devices_delegates(monkeypatch):
     assert _default_list_devices() == ["sentinel"]
 
 
-def test_resolve_workspace_prefers_repo_agent_when_present(monkeypatch):
+@pytest.mark.parametrize("checkout", [False, True])
+def test_resolve_workspace_handles_checkout_and_installed_wheel(monkeypatch, tmp_path, checkout):
     captured: dict = {}
+    repo_agent = tmp_path / "agent"
+    if checkout:
+        repo_agent.mkdir()
+        (repo_agent / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(mcp_module, "__file__", str(tmp_path / "frida_code_mode" / "mcp.py"))
 
     def fake_ensure(repo_agent_dir=None):
         captured["dir"] = repo_agent_dir
-        return Path("/ws")
+        return tmp_path / "workspace"
 
     monkeypatch.setattr(mcp_module, "ensure_managed_workspace", fake_ensure)
-    assert _resolve_workspace() == Path("/ws")
-    assert captured["dir"] is not None
+    assert _resolve_workspace() == tmp_path / "workspace"
+    assert captured["dir"] == (repo_agent if checkout else None)
 
 
 def test_use_frida_oneshot_with_prebuilt_js_entry(tmp_path):

@@ -65,7 +65,7 @@ class FridaServerStatus:
 def host_frida_version() -> str | None:
     try:
         return importlib_metadata.version("frida")
-    except importlib_metadata.PackageNotFoundError:  # pragma: no cover
+    except importlib_metadata.PackageNotFoundError:
         return None
 
 
@@ -79,7 +79,7 @@ def latest_frida_version() -> str:
             import json
 
             tag = json.loads(response.read()).get("tag_name", "")
-    except urllib.error.URLError as exc:  # pragma: no cover - network-specific
+    except urllib.error.URLError as exc:
         raise FridaServerError(f"Could not resolve latest frida version: {exc}") from exc
     if not _VERSION_RE.match(tag):
         raise FridaServerError(f"Unexpected frida release tag: {tag!r}")
@@ -111,11 +111,11 @@ def _default_fetch(version: str, arch: str, cache_dir: Path) -> Path:
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             compressed = response.read()
-    except urllib.error.URLError as exc:  # pragma: no cover
+    except urllib.error.URLError as exc:
         raise FridaServerError(f"Could not download frida-server from {url}: {exc}") from exc
     try:
         binary = lzma.decompress(compressed)
-    except lzma.LZMAError as exc:  # pragma: no cover
+    except lzma.LZMAError as exc:
         raise FridaServerError(f"frida-server asset from {url} is not valid .xz") from exc
     cache_dir.mkdir(parents=True, exist_ok=True)
     cached.write_bytes(binary)
@@ -145,10 +145,10 @@ def _probe_full_access(adb: AdbClient, *, frida_module: Any | None = None) -> bo
         return False
     try:
         if frida_module is None:
-            import frida as frida_module  # pragma: no cover - lazy binding import
+            import frida as frida_module
 
         device = (
-            frida_module.get_device(adb.serial, timeout=5000)
+            frida_module.get_device(adb.serial, timeout=5)
             if adb.serial
             else frida_module.get_usb_device(timeout=5)
         )
@@ -161,7 +161,7 @@ def _probe_full_access(adb: AdbClient, *, frida_module: Any | None = None) -> bo
     return True
 
 
-def _default_probe(adb: AdbClient) -> bool:  # pragma: no cover - requires a device
+def _default_probe(adb: AdbClient) -> bool:
     return _probe_full_access(adb)
 
 

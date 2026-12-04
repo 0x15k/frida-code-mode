@@ -1,8 +1,8 @@
 # Public contract (v1)
 
-This is the stable surface `frida-code-mode` promises to consumers — the Python
-library, the CLI, and the MCP server all sit on top of it. Everything here is
-versioned by `FCM_PROTOCOL_VERSION`. The wire envelope is defined in two places
+This is the stable surface of the Python library, CLI, and MCP server.
+The package version tracks public API compatibility. The agent wire envelope
+has its own version, `FCM_PROTOCOL_VERSION`, and is defined in two places
 (`agent/src/runtime.ts` and `frida_code_mode/events.py`) and kept in agreement
 by `tests/test_contract.py`; a change to one side without the other fails CI.
 
@@ -56,9 +56,25 @@ discovers and invokes them with `call_export` (Python) / `call_export` (MCP).
   `generation` that produced it.
 - **Generation**: a reload or rollback can change the generation even when the
   PID and bundle hash are unchanged. On `stale_generation`, rediscover.
+- **Readiness**: `agent_ready` reports the runtime's installation pass.
+  Individual hooks can still emit `hook_error`. A query that requires its own
+  data or state can return `query_not_ready`; retry when that state is available.
+- **Schemas and compatibility**: query descriptions and JSON Schemas are
+  optional metadata. Each handler enforces the semantics of its inputs and
+  results. A 0.3 bundle with a query registry remains callable, and description
+  discovery against it returns the query names with an empty map.
 - **Limits**: a query times out after **2 seconds**; while one is still running
   in the target, the next call returns `busy`. Arguments are capped at 8 KiB and
   results at 64 KiB.
+
+## CLI and MCP
+
+`run` and `exec` emit one JSON object per event on stdout. Status and summaries
+go to stderr. A reported hook or Frida error exits with status 1. The REPL
+reads saved source changes and reports whether reload or rollback succeeded.
+MCP `use_frida` manages revisions, `call_export` returns query results, and
+`drain_session` consumes queued events. Keep the `session_id` until you close
+the session, and refresh the generation after a replacement.
 
 ## Error taxonomy
 

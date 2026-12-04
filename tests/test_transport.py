@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import subprocess
+import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -418,3 +420,51 @@ def test_local_context_manager_starts_and_stops():
         assert active is transport
         assert active.status().state == TransportState.READY
     assert transport.status().state == TransportState.STOPPED
+
+
+def test_local_usb_serial_uses_frida_timeout_in_seconds():
+    binding = Mock()
+    binding.get_device.return_value = _Dev()
+
+    with LocalUsbTransport(serial="fixture-device", frida_module=binding, connect_timeout_ms=1250) as transport:
+        assert transport.device is binding.get_device.return_value
+
+    binding.get_device.assert_called_once_with("fixture-device", timeout=1.25)
+
+
+def test_transport_rejects_an_unknown_kind():
+    with pytest.raises(ValueError, match="Unknown transport kind"):
+        build_transport(SimpleNamespace(kind="fixture-unknown"))
+
+
+@pytest.mark.parametrize("transport_class", [LocalUsbTransport, RemoteTransport, SshForwardTransport])
+def test_transport_reports_missing_frida_binding(transport_class, monkeypatch):
+    monkeypatch.setitem(sys.modules, "frida", None)
+    transport = (
+        LocalUsbTransport() if transport_class is LocalUsbTransport
+        else transport_class(host="fixture.example")
+    )
+    with pytest.raises(TransportError, match="Frida Python bindings are not installed"):
+        transport._load_frida()
+
+
+def test_remote_transport_loads_frida_when_binding_is_not_injected(monkeypatch):
+    device = _Dev()
+    binding = _FakeFrida(device)
+    monkeypatch.setitem(sys.modules, "frida", binding)
+
+    with RemoteTransport(host="fixture.example") as transport:
+        assert transport.device is device
+        assert device.calls == 1
+
+
+def test_ssh_transport_reports_exit_without_an_error_stream():
+    process = _DeadProc("unused")
+    process.stderr = None
+    transport = SshForwardTransport(
+        host="fixture.example", popen=lambda *_a, **_kw: process, frida_module=_FakeFrida(_Dev(fail_times=99))
+    )
+
+    with pytest.raises(TransportError, match="^ssh forward exited before Frida connected$"):
+        transport.start()
+    assert transport.status().state == TransportState.FAILED

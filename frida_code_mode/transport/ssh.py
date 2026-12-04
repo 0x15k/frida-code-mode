@@ -87,7 +87,7 @@ class SshForwardTransport(Transport):
         if self._frida is None:
             try:
                 import frida
-            except ImportError as exc:  # pragma: no cover
+            except ImportError as exc:
                 raise TransportError("Frida Python bindings are not installed") from exc
             self._frida = frida
         return self._frida

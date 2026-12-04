@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
+from operator import index
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -52,7 +53,7 @@ from .events import FCM_PROTOCOL_VERSION, EventKind, HookEvent, parse_message
 
 try:  # frida is optional at import time so the module is testable without it
     import frida as _frida
-except Exception:  # pragma: no cover - environment-specific
+except Exception:
     _frida = None
 
 
@@ -170,21 +171,18 @@ class CodeModeSession:
         return self
 
     def _spawn_with_retry(self, attempts: int, backoff: float) -> int:
-        last: BaseException | None = None
-        for i in range(1, attempts + 1):
+        attempts = index(attempts)
+        if attempts < 1:
+            raise ValueError("spawn_attempts must be positive")
+        kwargs = {"activity": self._target.activity} if self._target.activity else {}
+        while True:
             try:
-                kwargs: dict[str, Any] = {}
-                if self._target.activity:
-                    kwargs["activity"] = self._target.activity
                 return self._device.spawn(self._target.package, **kwargs)
             except Exception as exc:
-                last = exc
-                if _is_frida_exc(exc, "TimedOutError") and i < attempts:
-                    time.sleep(backoff)
-                    continue
-                raise self._classify_spawn_error(exc) from exc
-        assert last is not None  # pragma: no cover - loop always returns or raises
-        raise self._classify_spawn_error(last) from last  # pragma: no cover
+                attempts -= 1
+                if attempts <= 0 or not _is_frida_exc(exc, "TimedOutError"):
+                    raise self._classify_spawn_error(exc) from exc
+                time.sleep(backoff)
 
     def _attach(self, pid: int) -> Any:
         try:
@@ -403,7 +401,7 @@ class CodeModeSession:
             # The worker still owns the slot until Frida answers or the script is torn down.
             raise ExportCallError("timeout", generation=generation) from exc
 
-        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):  # pragma: no cover - lock-starvation guard
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise ExportCallError("timeout", generation=generation)
         try:
             if self._script_for_label(label) is not loaded or loaded.script.is_destroyed:
