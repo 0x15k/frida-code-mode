@@ -86,40 +86,61 @@ When `close_session(kill_process=True)` closes a session but the process
 termination request fails, the response returns `ok: true`, `killed: false`,
 and `kill_error` with the failure details.
 
-### Optional iOS frida-server provisioning
+### iOS frida-server verification (and optional provisioning)
 
-iOS runs use an operator-managed frida-server by default. To provision one
-explicitly, use `server --platform ios --host HOST` in the CLI or
-`ensure_server(platform="ios", host=HOST)` in MCP. These standalone entry
-points default to SSH user `root`, support `version` and `force`, and the MCP
-tool returns the existing `installed`, `running` and `version` fields.
-Calls without a platform retain Android adb behavior.
+Install `re.frida.server` from [build.frida.re](https://build.frida.re) on the
+jailbroken device using Sileo, Cydia, or another APT front end. The toolkit
+supports rootful and standard `/var/jb` rootless bootstraps.
 
-For setup as part of a run, use `RunConfig(provision_ios=True, ...)` with
-`TransportConfig(kind=TransportKind.SSH, ssh_user="root", host=...)`, the
-CLI's `--provision-ios` flag with root SSH options, or `provision_ios=true`
-in MCP `use_frida` and `run_hook`. The Android `ensure_server` setting
-continues to control Android provisioning.
+Use `server --platform ios --host HOST`, MCP
+`ensure_server(platform="ios", host=HOST)`, or Python
+`frida_code_mode.ios.check_ios_server(transport)` to check that server.
+Verification accepts a non-root SSH account. The CLI and MCP default to
+`mobile`. An SSH key and a trusted host key are required. Verification
+uses the local Python Frida version unless `version` is supplied and
+works without Internet access to GitHub.
 
-The provisioner requires a jailbroken device with a UID 0 SSH account, key
-authentication and a bootstrap with `dpkg` and launchd. It detects the
-standard rootless bootstrap at `/var/jb` and selects Frida's
-`iphoneos-arm64` package. For rootful bootstraps it uses Frida's
-`iphoneos-arm` package. These are upstream package architecture names.
-The release package installs the server under `/usr/sbin` or
-`/var/jb/usr/sbin`, along with its companion library and launch daemon.
-The provisioner uses the requested version or the installed Python Frida
-version, falling back to the latest upstream release if metadata is absent.
-The release must publish the corresponding iOS package.
+| Report field | Meaning |
+|---|---|
+| `jailbreak` | `rootless` when `/var/jb` is present, otherwise `rootful`. |
+| `package_version` | Version reported by `dpkg-query` for `re.frida.server`, or null. |
+| `binary_version` | Version from the server binary, or null when missing or invalid. |
+| `running` | A process named `frida-server` is visible over SSH. |
+| `launchd_loaded` | The job is visible to `launchctl` under the SSH account. |
+| `host_version` | Installed Python Frida version, or null if unavailable. |
+| `target_version` | Explicit version or the host version, each potentially absent during a check. |
+| `version_matches` | The server binary matches the target version. |
+| `reachable` | A Frida request succeeded through a fresh SSH forward to device port 27042. |
+| `hint` | Current readiness or an action to resolve the reported issue. |
 
-The server listens on device port 27042. Provisioning verifies a real Frida
-request through an owned SSH forward and releases that forward after the
-check. Use an available local forwarding port. The Frida forward uses SSH
-local forwarding (`-L`). An operator-managed USB bridge can supply the SSH
-endpoint if the device's SSH service answers through that bridge. The SSH
-endpoint port and the local Frida forwarding port are independent.
-A mismatched running server
-requires an explicit standalone force request before replacement.
+A server is ready when `running`, `version_matches`, and `reachable` are
+true. The CLI emits the report as JSON and exits with status 0 for a ready
+server or 1 for an unhealthy server. MCP returns every report field,
+including for unhealthy servers. SSH command failures raise
+`FridaServerError`. A failed Frida round trip is reported in `reachable`.
+The forward uses SSH local forwarding (`-L`) and closes after verification.
+An operator-managed USB bridge can supply the SSH endpoint when the device
+answers through that bridge. The SSH endpoint port and the local Frida
+forwarding port are independent. Choose an available local Frida port.
+
+For explicit provisioning, add `--install --ssh-user root` to the standalone
+CLI command, or use `install=True` with a UID 0 SSH account in MCP or Python
+`ensure_ios_server`. Provisioning uses the requested or host Frida version,
+falling back to the latest upstream release if Python Frida metadata is
+unavailable. It installs the official release package with `dpkg`
+(`iphoneos-arm64` for rootless, `iphoneos-arm` for rootful), starts the
+launchd job if needed, and returns the verified report. Use `force=True`
+(`--force`) with installation to replace a running different version.
+Python `ensure_ios_server` defaults to read-only verification and raises
+with the report's hint when the server is unhealthy.
+
+Runs use the operator-managed server by default. Pass `--verify-ios` to
+`run`, `exec`, or `repl` with SSH options to fail before opening a session
+if the server is unhealthy. Use `--provision-ios` with UID 0 SSH credentials
+to provision when needed. Both flags are mutually exclusive with each other
+and with `--no-server`. Use `verify_ios=True` or `provision_ios=True` in
+`RunConfig` or in MCP `use_frida` and `run_hook` to request the corresponding
+preflight. Android retains its adb provisioning behavior.
 
 ### Python artifact and transport configuration
 

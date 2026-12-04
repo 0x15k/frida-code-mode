@@ -25,7 +25,7 @@ import threading
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,8 @@ from .compiler import CompiledAgent, HookCompiler
 from .config import Platform, RunConfig, TargetConfig, TransportConfig, TransportKind
 from .errors import ExportCallError, FridaCodeModeError, FridaServerError, SessionError
 from .events import EventKind, HookEvent
-from .ios import ensure_ios_server
+from .ios import check_ios_server, ensure_ios_server
+from .ios.server import _prepare_ios_run
 from .runner import CodeModeRunner
 from .session import AgentReloadError, CodeModeSession
 from .transport import build_transport
@@ -72,6 +73,7 @@ def _run_config(
     ssh_port: int = 22,
     ensure_server: bool = True,
     provision_ios: bool = False,
+    verify_ios: bool = False,
 ) -> RunConfig:
     """Assemble a ``RunConfig`` from MCP parameters.
 
@@ -96,6 +98,7 @@ def _run_config(
         max_event_bytes=None,
         ensure_server=ensure_server,
         provision_ios=provision_ios,
+        verify_ios=verify_ios,
     )
 
 
@@ -223,21 +226,22 @@ class McpController:
         force: bool = False,
         platform: str = "android",
         host: str | None = None,
-        ssh_user: str = "root",
+        ssh_user: str = "mobile",
         ssh_port: int = 22,
         local_port: int = 27042,
+        install: bool = False,
     ) -> dict[str, Any]:
         if platform == Platform.IOS:
             if not host:
-                raise FridaServerError("iOS provisioning requires an SSH host")
-            status = ensure_ios_server(
-                TransportConfig(
-                    kind=TransportKind.SSH, host=host, ssh_user=ssh_user,
-                    ssh_port=ssh_port, local_port=local_port,
-                ),
-                version=version, force=force,
+                raise FridaServerError("iOS frida-server setup requires an SSH host")
+            config = TransportConfig(
+                kind=TransportKind.SSH, host=host, ssh_user=ssh_user,
+                ssh_port=ssh_port, local_port=local_port,
             )
-        elif platform == Platform.ANDROID:
+            if install:
+                return asdict(ensure_ios_server(config, version=version, install=True, force=force))
+            return asdict(check_ios_server(config, version=version))
+        if platform == Platform.ANDROID:
             status = self._server_manager_factory(self._adb_factory(serial)).ensure(
                 version=version, force=force
             )
@@ -369,6 +373,7 @@ class McpController:
         ensure_server: bool = True,
         project: str | None = None,
         provision_ios: bool = False,
+        verify_ios: bool = False,
     ) -> dict[str, Any]:
         if (code is None and entry is None) or (code is not None and entry is not None):
             return {
@@ -446,6 +451,7 @@ class McpController:
             ssh_port=ssh_port,
             ensure_server=ensure_server,
             provision_ios=provision_ios,
+            verify_ios=verify_ios,
         )
 
         if keep_alive:
@@ -489,8 +495,7 @@ class McpController:
         duration: float,
         max_events: int,
     ) -> dict[str, Any]:
-        if config.target.platform == Platform.IOS and config.provision_ios:
-            ensure_ios_server(config.transport, version=config.frida_version)
+        _prepare_ios_run(config)
         if config.target.platform == Platform.ANDROID and config.ensure_server:
             self._server_manager_factory(self._adb_factory(config.transport.serial)).ensure(
                 version=config.frida_version
@@ -734,14 +739,15 @@ def build_server(controller: McpController | None = None) -> Any:
         force: bool = False,
         platform: str = "android",
         host: str | None = None,
-        ssh_user: str = "root",
+        ssh_user: str = "mobile",
         ssh_port: int = 22,
         local_port: int = 27042,
+        install: bool = False,
     ) -> str:
-        """Ensure a matching frida-server via Android adb or explicit iOS root SSH."""
+        """Ensure via Android adb or check over iOS SSH. Use install=True for root SSH provisioning."""
         return json.dumps(ctrl.ensure_server(
             serial=serial, version=version, force=force, platform=platform, host=host,
-            ssh_user=ssh_user, ssh_port=ssh_port, local_port=local_port,
+            ssh_user=ssh_user, ssh_port=ssh_port, local_port=local_port, install=install,
         ))
 
     @server.tool()
@@ -768,6 +774,7 @@ def build_server(controller: McpController | None = None) -> Any:
         ensure_server: bool = True,
         project: str | None = None,
         provision_ios: bool = False,
+        verify_ios: bool = False,
     ) -> str:
         """Compile TypeScript with frida-compile and execute it inside a live mobile process.
 
@@ -806,6 +813,7 @@ def build_server(controller: McpController | None = None) -> Any:
                 ssh_port=ssh_port,
                 ensure_server=ensure_server,
                 provision_ios=provision_ios,
+                verify_ios=verify_ios,
                 project=project,
             ),
             default=str,
@@ -870,6 +878,7 @@ def build_server(controller: McpController | None = None) -> Any:
         agent_config: dict[str, Any] | None = None,
         project: str | None = None,
         provision_ios: bool = False,
+        verify_ios: bool = False,
     ) -> str:
         """Compile (if a .ts) and run a hook file on the device (compat wrapper)."""
         proj = Path(project).resolve() if project else _default_project_dir()
@@ -894,6 +903,7 @@ def build_server(controller: McpController | None = None) -> Any:
                 ssh_port=ssh_port,
                 ensure_server=ensure_server,
                 provision_ios=provision_ios,
+                verify_ios=verify_ios,
                 project=str(proj),
             ),
             default=str,

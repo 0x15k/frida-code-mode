@@ -94,8 +94,12 @@ class RunConfig:
     frida_version: str | None = None
     #: iOS: explicitly install and start frida-server over the configured SSH transport.
     provision_ios: bool = False
+    #: iOS: require a compatible, reachable frida-server before opening the session.
+    verify_ios: bool = False
 
     def __post_init__(self) -> None:
+        if self.verify_ios and self.provision_ios:
+            raise ValueError("verify_ios and provision_ios are mutually exclusive")
         if not math.isfinite(self.duration) or self.duration < 0:
             raise ValueError("duration must be finite and nonnegative")
         if self.budget_seconds is not None and (

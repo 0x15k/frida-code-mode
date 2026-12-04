@@ -1,5 +1,5 @@
-"""Optional frida-server provisioning on jailbroken iOS devices."""
+"""frida-server verification and optional provisioning on jailbroken iOS."""
 
-from .server import IosServerManager, ensure_ios_server
+from .server import IosServerManager, IosServerReport, check_ios_server, ensure_ios_server
 
-__all__ = ["IosServerManager", "ensure_ios_server"]
+__all__ = ["IosServerManager", "IosServerReport", "check_ios_server", "ensure_ios_server"]

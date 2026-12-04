@@ -708,15 +708,26 @@ def test_registered_tools_forward_calls_and_return_json(monkeypatch, tmp_path):
         assert json.loads(tools["ensure_server"](version="17.0.0", force=True)) == {"running": True}
         assert captured == [{
             "serial": None, "version": "17.0.0", "force": True, "platform": "android",
-            "host": None, "ssh_user": "root", "ssh_port": 22, "local_port": 27042,
+            "host": None, "ssh_user": "mobile", "ssh_port": 22, "local_port": 27042, "install": False,
         }]
+        assert json.loads(tools["ensure_server"](
+            platform="ios", host="device.local", ssh_user="root", install=True,
+        )) == {"running": True}
+        assert captured[-1]["install"] is True
+        assert captured[-1]["ssh_user"] == "root"
         assert "frida-java-bridge" in tools["skill://frida-code-mode/frida-use/SKILL.md"]()
         for project in (None, str(tmp_path)):
             compiled = await _invoke_mcp_tool(tools["compile_hook"], "counter.ts", "counter.js", project)
             assert compiled == {"entry": "counter.ts", "output": "counter.js", "project": str(tmp_path)}
-            run = await _invoke_mcp_tool(tools["run_hook"], "counter.ts", _TARGET, project=project)
+            run = await _invoke_mcp_tool(
+                tools["run_hook"], "counter.ts", _TARGET, project=project, verify_ios=True,
+            )
+            assert run["verify_ios"] is True
             assert (run["entry"], run["package"], run["project"]) == ("counter.ts", _TARGET, str(tmp_path))
-        run = await _invoke_mcp_tool(tools["use_frida"], package=_TARGET, code="fixture", keep_alive=True)
+        run = await _invoke_mcp_tool(
+            tools["use_frida"], package=_TARGET, code="fixture", keep_alive=True, verify_ios=True,
+        )
+        assert run["verify_ios"] is True
         assert (run["package"], run["code"], run["keep_alive"]) == (_TARGET, "fixture", True)
         assert await _invoke_mcp_tool(tools["drain_session"], "fixture", 0.125, 3) == {
             "session_id": "fixture", "duration": 0.125, "max_events": 3,

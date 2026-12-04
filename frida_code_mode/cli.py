@@ -32,7 +32,8 @@ from .config import (
 )
 from .errors import FridaCodeModeError, FridaServerError
 from .events import HookEvent
-from .ios import ensure_ios_server
+from .ios import check_ios_server, ensure_ios_server
+from .ios.server import _prepare_ios_run
 from .workspace import ensure_managed_workspace, prepare_inline_source, scaffold_workspace
 
 if TYPE_CHECKING:
@@ -109,12 +110,18 @@ def _cmd_server(args: argparse.Namespace) -> int:
     if args.platform == Platform.IOS:
         if not args.host:
             raise FridaServerError("server --platform ios requires --host")
-        status = ensure_ios_server(_transport_from_args(args), version=args.version, force=args.force)
-    else:
-        from .android import AdbClient, FridaServerManager
+        transport = _transport_from_args(args)
+        if args.install:
+            report = ensure_ios_server(transport, version=args.version, install=True, force=args.force)
+        else:
+            report = check_ios_server(transport, version=args.version)
+        print(json.dumps(dataclasses.asdict(report)))
+        return 0 if report.healthy else 1
 
-        manager = FridaServerManager(AdbClient(args.serial))
-        status = manager.ensure(version=args.version, force=args.force)
+    from .android import AdbClient, FridaServerManager
+
+    manager = FridaServerManager(AdbClient(args.serial))
+    status = manager.ensure(version=args.version, force=args.force)
     print(f"frida-server ready: version={status.version} running={status.running}")
     return 0
 
@@ -153,6 +160,7 @@ def _build_run_config(args: argparse.Namespace) -> RunConfig:
         ensure_server=not args.no_server,
         frida_version=args.frida_version,
         provision_ios=args.provision_ios,
+        verify_ios=args.verify_ios,
     )
 
 
@@ -236,8 +244,7 @@ def _cmd_repl(args: argparse.Namespace) -> int:
     compiler = HookCompiler(project)
     entry = compiler.resolve_entry(args.entry, must_exist=False)
     config = _build_run_config(args)
-    if config.target.platform == Platform.IOS and config.provision_ios:
-        ensure_ios_server(config.transport, version=config.frida_version)
+    _prepare_ios_run(config)
     transport = build_transport(config.transport)
     transport.start()
     try:
@@ -267,12 +274,12 @@ def _cmd_repl(args: argparse.Namespace) -> int:
 
 
 def _add_ssh_options(
-    p: argparse.ArgumentParser, *, host: str | None = "127.0.0.1", user: str = "mobile"
+    p: argparse.ArgumentParser, *, host: str | None = "127.0.0.1"
 ) -> None:
     p.add_argument("--host", default=host, help="Remote/SSH host")
     p.add_argument("--remote-port", type=int, default=27042)
     p.add_argument("--local-port", type=int, default=27042)
-    p.add_argument("--ssh-user", default=user)
+    p.add_argument("--ssh-user", default="mobile")
     p.add_argument("--ssh-port", type=int, default=22)
 
 
@@ -289,6 +296,7 @@ def _add_run_options(p: argparse.ArgumentParser) -> None:
     _add_ssh_options(p)
     server = p.add_mutually_exclusive_group()
     server.add_argument("--no-server", action="store_true", help="Skip frida-server provisioning")
+    server.add_argument("--verify-ios", action="store_true", help="Verify iOS frida-server over SSH")
     server.add_argument("--provision-ios", action="store_true", help="Provision iOS over root SSH")
     p.add_argument("--frida-version", default=None, help="Pin frida-server version")
     p.add_argument("--project", default=None, help="Agent project dir (default: ./agent)")
@@ -313,12 +321,13 @@ def build_parser() -> argparse.ArgumentParser:
         func=_cmd_devices
     )
 
-    server = sub.add_parser("server", help="Ensure a matching frida-server is running")
+    server = sub.add_parser("server", help="Ensure frida-server on Android or verify it on iOS")
     server.add_argument("--serial", default=None)
     server.add_argument("--version", default=None)
-    server.add_argument("--force", action="store_true")
+    server.add_argument("--force", action="store_true", help="Replace a running server (iOS requires --install)")
+    server.add_argument("--install", action="store_true", help="Provision iOS frida-server over root SSH")
     server.add_argument("--platform", choices=[x.value for x in Platform], default=Platform.ANDROID.value)
-    _add_ssh_options(server, host=None, user="root")
+    _add_ssh_options(server, host=None)
     server.set_defaults(func=_cmd_server, transport=TransportKind.SSH.value)
 
     init_p = sub.add_parser("init", help="Scaffold a Frida 17 TypeScript hook workspace")
