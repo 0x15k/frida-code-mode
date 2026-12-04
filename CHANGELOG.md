@@ -99,7 +99,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `uvx` installs work without cloning the repository.
 - Multi-agent plugin bundle (`plugin.json`, `.claude-plugin/plugin.json`,
   `gemini-extension.json`, `mcp_config.json`, `skills/frida-use/SKILL.md`) and
-  integration guide (`docs/INTEGRATING.md`) with live PoC demo (`docs/assets/demo.gif`).
+  integration guide (`docs/INTEGRATING.md`) with live PoC demos.
 - REPL: a hot-reloaded agent that raises a runtime error is automatically rolled
   back to the last known-good compiled source (or unloaded when there is no prior
   good source), and the real error is surfaced through `on_reload`.

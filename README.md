@@ -6,11 +6,11 @@ Use it through an MCP client, the CLI and live REPL, or the Python SDK. Supply t
 
 ## Device demos
 
-These GIFs capture live MCP output from Secure Notes on an Android emulator and No Escape on an iPhone X. Both runs intercept a library method, report its input and return value, then verify same-PID reload and rollback. See [the current release verification](docs/REAL_DEVICE_TESTING.md#verified-support-matrix).
+These captures show live `v1.0.0` MCP sessions against Mobile Hacking Lab apps: **Secure Notes** on Android API 31 and **No Escape** on an iPhone X (`iOS 16.7.16`). Both runs compile TypeScript hooks, intercept a library method, query live state via `call_export`, hot-reload in the same PID, and recover via automatic rollback. See [the current release verification](docs/REAL_DEVICE_TESTING.md#verified-support-matrix).
 
 | Android API 31 · Secure Notes | iOS 16.7.16 · No Escape |
 |---|---|
-| ![Live MCP capture of StringBuilder.reverse calls in Secure Notes, with reload and rollback](docs/assets/android-code-mode.gif) | ![Live MCP capture of NSString substringFromIndex calls in No Escape, with reload and rollback](docs/assets/ios-code-mode.gif) |
+| ![Live MCP v1.0.0 capture on Secure Notes (Android API 31): spawn, StringBuilder.reverse hook, call_export RPC query, same-PID reload, and auto-rollback](docs/assets/android-code-mode.gif) | ![Live MCP v1.0.0 capture on No Escape (iPhone X iOS 16.7.16): spawn, NSString -substringFromIndex: hook, call_export RPC query, same-PID reload, and auto-rollback](docs/assets/ios-code-mode.gif) |
 
 ---
 
