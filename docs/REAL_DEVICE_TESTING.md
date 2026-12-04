@@ -104,6 +104,15 @@ The Pixel 4 restored a boot snapshot with a root-owned Frida server already
 running. The device tests reused that endpoint with `ensure_server=False`.
 Fresh Android server provisioning and recovery were exercised by the unit suite.
 
+### Opt-in iOS SSH provisioning
+
+On a physical rootless iPhone, the opt-in provisioner authenticated with a
+UID 0 SSH key through an operator-managed USB `iproxy` bridge. It found the
+matching Frida server through the device process list, verified a real Frida
+request through its own local SSH forward, and preserved the server process.
+This check covered reuse. Rootful provisioning and fresh package installation
+were exercised with test doubles.
+
 ### Host verification
 
 | Environment | Result |

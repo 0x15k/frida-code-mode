@@ -10,7 +10,7 @@
 - On iOS, `provision_ios` defaults to false. The [selected
   transport](../../frida_code_mode/transport/__init__.py#L25) connects to a
   running Frida server. Enabling `provision_ios` invokes the [iOS
-  manager](../../frida_code_mode/ios/server.py#L63) through the configured SSH
+  manager](../../frida_code_mode/ios/server.py#L68) through the configured SSH
   transport. It requires an authenticated UID 0 account, selects the official
   rootful or rootless package, and verifies that Frida responds through the forward.
 - The [SDK runner](../../frida_code_mode/runner.py#L142) and [persistent MCP
