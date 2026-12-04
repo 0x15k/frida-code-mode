@@ -14,6 +14,7 @@ from frida_code_mode.ios import server as ios_server
 
 _VERSION = "17.30.2"
 _STAGE = "/var/tmp/fcm-frida.FIXTURE"
+_SERVER_COMMAND = "/var/jb/usr/sbin/frida-server"
 
 
 def _remote_commands(ssh):
@@ -42,7 +43,7 @@ def test_installs_official_package_for_jailbreak_layout(tmp_path, prefix, arch):
     assert (status.installed, status.running, status.version) == (True, True, _VERSION)
 
 
-@pytest.mark.parametrize("running", ["123", ""])
+@pytest.mark.parametrize("running", [_SERVER_COMMAND, "frida-server-helper"])
 def test_reuses_matching_install_and_loads_only_when_stopped(tmp_path, running):
     ssh = Mock()
     ssh.run_remote.side_effect = ["0", "/var/jb", _VERSION, running, ""]
@@ -51,7 +52,7 @@ def test_reuses_matching_install_and_loads_only_when_stopped(tmp_path, running):
     status = IosServerManager(ssh, cache_dir=tmp_path, fetch=fetch).ensure(version=_VERSION)
 
     assert status.running
-    assert any("launchctl load" in cmd for cmd in _remote_commands(ssh)) is (not running)
+    assert any("launchctl load" in cmd for cmd in _remote_commands(ssh)) is (running != _SERVER_COMMAND)
     fetch.assert_not_called()
     ssh.copy_to.assert_not_called()
     ssh.start.assert_called_once_with()
@@ -60,7 +61,7 @@ def test_reuses_matching_install_and_loads_only_when_stopped(tmp_path, running):
 @pytest.mark.parametrize(("installed", "reported"), [("17.29.0", "17.29.0"), ("", "unknown")])
 def test_rejects_running_server_of_other_or_unknown_version(installed, reported):
     ssh = Mock()
-    ssh.run_remote.side_effect = ["0", "", installed, "123"]
+    ssh.run_remote.side_effect = ["0", "", installed, _SERVER_COMMAND]
     fetch = Mock()
 
     with pytest.raises(FridaServerError, match=rf"version {reported}.*force=True"):
@@ -70,9 +71,13 @@ def test_rejects_running_server_of_other_or_unknown_version(installed, reported)
     ssh.start.assert_not_called()
 
 
-def test_force_stages_package_before_restarting_running_service(tmp_path):
+@pytest.mark.parametrize("remaining", [_SERVER_COMMAND, ""])
+def test_force_stages_package_before_restarting_running_service(tmp_path, remaining):
     ssh = Mock()
-    ssh.run_remote.side_effect = ["0", "", _VERSION, "123", _STAGE, "", "", "", ""]
+    kill_output = [""] if remaining else []
+    ssh.run_remote.side_effect = [
+        "0", "", _VERSION, _SERVER_COMMAND, _STAGE, "", remaining, *kill_output, "", "", "",
+    ]
     fetch = Mock(return_value=tmp_path / "frida.deb")
 
     IosServerManager(ssh, cache_dir=tmp_path, fetch=fetch).ensure(version=_VERSION, force=True)
@@ -82,8 +87,8 @@ def test_force_stages_package_before_restarting_running_service(tmp_path):
     ]
     commands = _remote_commands(ssh)
     assert commands[5].startswith("launchctl unload /Library/LaunchDaemons/re.frida.server.plist")
-    assert "killall frida-server" in commands[5]
-    assert commands[6] == f"dpkg -i {_STAGE}/frida.deb"
+    kill_command = ["killall frida-server"] if remaining else []
+    assert commands[6:-2] == ["ps -A -o comm=", *kill_command, f"dpkg -i {_STAGE}/frida.deb"]
 
 
 @pytest.mark.parametrize(("responses", "error"), [
@@ -118,7 +123,7 @@ def test_removes_staging_directory_when_scp_fails(tmp_path):
 
 def test_reachability_failure_tears_down_forward():
     ssh = Mock()
-    ssh.run_remote.side_effect = ["0", "", _VERSION, "123"]
+    ssh.run_remote.side_effect = ["0", "", _VERSION, _SERVER_COMMAND]
     ssh.start.side_effect = TransportError("connection timed out")
 
     with pytest.raises(FridaServerUnavailable, match="did not answer over SSH"):
@@ -178,3 +183,22 @@ def test_provisioning_opens_its_own_forward_with_configured_ssh_settings(monkeyp
     manager.assert_called_once_with(transport.return_value)
     manager.return_value.ensure.assert_called_once_with(version=_VERSION, force=True)
     assert status is manager.return_value.ensure.return_value
+
+
+def test_reuses_running_frida_on_ios_without_pgrep(tmp_path):
+    ssh = Mock()
+    ssh.run_remote.side_effect = [
+        "0",
+        "/var/jb",
+        _VERSION,
+        "/var/jb/usr/bin/frida-server-helper\n/var/jb/usr/sbin/frida-server",
+    ]
+    fetch = Mock()
+
+    status = IosServerManager(ssh, cache_dir=tmp_path, fetch=fetch).ensure(version=_VERSION)
+
+    assert status.running
+    assert _remote_commands(ssh)[3] == "ps -A -o comm="
+    assert all("pgrep" not in command for command in _remote_commands(ssh))
+    fetch.assert_not_called()
+    ssh.start.assert_called_once_with()

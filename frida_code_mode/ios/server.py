@@ -43,6 +43,13 @@ class IosServerManager:
         # Noninteractive root SSH shells may omit the rootless bootstrap tools.
         return self._ssh.run_remote(_BOOTSTRAP_PATH + command, timeout=timeout)
 
+    def _server_is_running(self) -> bool:
+        processes = self._run("ps -A -o comm=")
+        return any(
+            line.strip().rsplit("/", 1)[-1] == "frida-server"
+            for line in processes.splitlines()
+        )
+
     def _install(self, package: Path, service: str, *, restart: bool) -> None:
         stage = self._run("mktemp -d /var/tmp/fcm-frida.XXXXXXXX")
         if not _STAGE_PATH.fullmatch(stage):
@@ -51,10 +58,9 @@ class IosServerManager:
         try:
             self._ssh.copy_to(package, destination)
             if restart:
-                self._run(
-                    f"launchctl unload {service} >/dev/null 2>&1 || true; "
-                    "if pgrep -x frida-server >/dev/null; then killall frida-server; fi"
-                )
+                self._run(f"launchctl unload {service} >/dev/null 2>&1 || true")
+                if self._server_is_running():
+                    self._run("killall frida-server")
             self._run(f"dpkg -i {destination}", timeout=120)
         finally:
             self._run(f"rm -rf {stage}")
@@ -71,7 +77,7 @@ class IosServerManager:
             binary = f"{prefix}/usr/sbin/frida-server"
             service = f"{prefix}/Library/LaunchDaemons/re.frida.server.plist"
             installed = self._run(f"{binary} --version 2>/dev/null || true")
-            running = self._run("pgrep -x frida-server || true")
+            running = self._server_is_running()
             if running and installed != target and not force:
                 current = installed if VERSION_RE.fullmatch(installed) else "unknown"
                 raise FridaServerError(
