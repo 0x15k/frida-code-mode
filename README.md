@@ -186,6 +186,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 Real-device validation steps: [`docs/REAL_DEVICE_TESTING.md`](docs/REAL_DEVICE_TESTING.md).
 
+Stable public contract (the `_fcm` envelope, event/error vocabulary, query semantics): [`docs/CONTRACT.md`](docs/CONTRACT.md).
+
 ## License
 
 MIT
