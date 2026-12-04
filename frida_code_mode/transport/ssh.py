@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shlex
 import subprocess
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from ..errors import TransportError
@@ -61,6 +63,8 @@ class SshForwardTransport(Transport):
         connect_timeout_seconds: int = 10,
         popen: Callable[..., Any] = subprocess.Popen,
         frida_module: Any | None = None,
+        adopt_existing: bool = True,
+        run: Callable[..., Any] = subprocess.run,
     ) -> None:
         self._host = _validate_host(host)
         if not _USER_RE.fullmatch(ssh_user):
@@ -76,6 +80,8 @@ class SshForwardTransport(Transport):
             raise ValueError("connect_timeout_seconds must be from 1 to 120")
         self._timeout = connect_timeout_seconds
         self._popen = popen
+        self._run = run
+        self._adopt_existing = adopt_existing
         self._frida = frida_module
         self._process: Any | None = None
         self._device: Any | None = None
@@ -102,17 +108,54 @@ class SshForwardTransport(Transport):
             raise TransportError("SSH transport is not ready")
         return self._device
 
-    def _ssh_command(self) -> list[str]:
+    def _ssh_options(self) -> list[str]:
         return [
-            "ssh", "-N", "-T",
             "-o", "BatchMode=yes",
-            "-o", "ExitOnForwardFailure=yes",
             "-o", f"StrictHostKeyChecking={self._shkc}",
             "-o", f"ConnectTimeout={self._timeout}",
+        ]
+
+    def _ssh_command(self) -> list[str]:
+        return [
+            "ssh", "-N", "-T", *self._ssh_options(),
+            "-o", "ExitOnForwardFailure=yes",
             "-p", str(self._ssh_port),
             "-L", f"127.0.0.1:{self._local_port}:127.0.0.1:{self._remote_port}",
             "--", f"{self._user}@{self._host}",
         ]
+
+    def _execute(self, command: list[str], timeout: float) -> str:
+        try:
+            result = self._run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise TransportError(f"Could not run {command[0]}: {exc}") from exc
+        if result.returncode:
+            raise TransportError(f"{command[0]} exited {result.returncode}: {result.stderr.strip()}")
+        return result.stdout.strip()
+
+    def run_remote(self, command: str, *, timeout: float = 30) -> str:
+        """Run a command without an interactive shell, even on a reused SSH connection."""
+        return self._execute(
+            [
+                "ssh", "-T", *self._ssh_options(), "-p", str(self._ssh_port),
+                "--", f"{self._user}@{self._host}", command,
+            ],
+            timeout,
+        )
+
+    def copy_to(self, source: Path, destination: str, *, timeout: float = 120) -> None:
+        """Upload to a device with SCP, including older SSH servers without SFTP."""
+        host = f"[{self._host}]" if ":" in self._host else self._host
+        self._execute(
+            [
+                "scp", "-O", *self._ssh_options(), "-P", str(self._ssh_port),
+                "--", str(source.resolve()), f"{self._user}@{host}:{shlex.quote(destination)}",
+            ],
+            timeout,
+        )
 
     def _spawn(self, command: list[str]) -> Any:
         try:
@@ -167,7 +210,8 @@ class SshForwardTransport(Transport):
             self.stop()
             self._state, self._error = TransportState.STARTING, None
             try:
-                self._device = self._try_existing_remote()
+                if self._adopt_existing:
+                    self._device = self._try_existing_remote()
                 if self._device is None:
                     self._process = self._spawn(self._ssh_command())
                     self._device = self._connect_and_verify()

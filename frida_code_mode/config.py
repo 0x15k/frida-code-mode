@@ -92,6 +92,8 @@ class RunConfig:
     ensure_server: bool = True
     #: Pin a frida-server version (defaults to the host's frida version).
     frida_version: str | None = None
+    #: iOS: explicitly install and start frida-server over the configured SSH transport.
+    provision_ios: bool = False
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.duration) or self.duration < 0:

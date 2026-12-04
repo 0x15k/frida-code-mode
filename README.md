@@ -52,7 +52,7 @@ Add `-s user` to make it available in every project, or `-s project` to write a 
 | `drain_session` | Read queued `HookEvent` observations after manual or automated app interaction |
 | `close_session` | Detach from the target and release the session (`kill_process=True` terminates the app) |
 | `list_sessions` | List open sessions with `pid`, `generation`, and `agent_sha256` |
-| `list_devices` / `ensure_server` | Inspect `adb` devices and ensure a matching `frida-server` on Android |
+| `list_devices` / `ensure_server` | Inspect Android devices and provision a matching `frida-server` on Android or opt-in iOS over SSH |
 
 </details>
 
@@ -159,6 +159,27 @@ frida-code-mode run src/index.ts --package com.mobilehackinglab.securenotes \
   --transport remote --host 127.0.0.1 --remote-port 27042 --no-server
 ```
 
+iOS defaults to an operator-managed server. On a jailbroken device with a
+standard rootful or `/var/jb` rootless bootstrap, use the opt-in provisioner
+with a root SSH key and an entry in `known_hosts`:
+
+```bash
+frida-code-mode server --platform ios --host <device-host> --ssh-user root
+```
+
+The provisioner installs the matching official Frida release package with
+`dpkg`, including the server, companion library and launchd job. It detects
+`/var/jb` for rootless installations. It then checks Frida through an SSH
+forward to device port 27042. Use `--local-port` if the default local port is
+busy, `--version` to pin an available package, and `--force` to replace a
+different running version. Retain operator-managed setup for other bootstrap
+layouts or Frida versions without an official iOS package.
+
+For one-step provisioning, pass `--provision-ios` with `--transport ssh`,
+`--host` and `--ssh-user root` to `run`, `exec` or `repl`. The MCP
+`ensure_server` tool takes `platform="ios"` and `host`. MCP runs and SDK
+`RunConfig` use `provision_ios=True` with root SSH settings.
+
 ---
 
 ## 3. Writing TypeScript Hooks & Using the Python SDK
@@ -258,9 +279,15 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 
 ## Architecture & Docs
 
-![frida-code-mode engine architecture: the MCP server, CLI/REPL, and Python SDK over the core (CodeModeRunner, CodeModeSession, HookCompiler, Workspace, _fcm event parser, config); the USB/TCP/SSH/iproxy transport; Android frida-server auto-provisioning (iOS runs its own on the jailbroken device); and the TypeScript agent runtime compiled by frida-compile into a single bundle that runs on the Android or iOS target](docs/assets/architecture.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.gif">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture.gif">
+  <img src="https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture.gif" alt="Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.">
+</picture>
 
-> Animated engine overview, pinned to the current revision — [static SVG](docs/assets/architecture.svg) · [MP4](docs/assets/architecture.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
+The map shows ADB-based provisioning for managed Android runs and the two iOS paths: connect to an existing server by default, or explicitly provision it over SSH.
+
+> [Light SVG](docs/assets/architecture.svg) · [Dark SVG](docs/assets/architecture-dark.svg) · [Light MP4](docs/assets/architecture.mp4) · [Dark MP4](docs/assets/architecture-dark.mp4). Open the [interactive diagram](docs/architecture/runtime.html) for the detailed runtime model with per-component source links.
 
 ```text
 frida_code_mode/
@@ -270,6 +297,7 @@ frida_code_mode/
   config.py          RunConfig / TargetConfig / TransportConfig
   transport/         USB, remote TCP, SSH forward, and iproxy transports
   android/           Injectable adb wrapper + frida-server provisioning & recovery
+  ios/               Opt-in frida-server provisioning over root SSH
   session.py         spawn/attach -> load -> stream -> reload -> call_export -> detach
   runner.py          One-shot orchestration with cooperative budget & retention caps
   repl.py            File watcher -> recompile -> hot-reload with rollback

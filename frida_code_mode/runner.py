@@ -18,6 +18,7 @@ from typing import Any
 from .compiler import CompiledAgent, HookCompiler
 from .config import Platform, RunConfig
 from .events import EventKind, HookEvent
+from .ios import ensure_ios_server
 from .session import CodeModeSession, SessionStats
 from .transport import Transport, build_transport
 
@@ -139,6 +140,10 @@ class CodeModeRunner:
         )
 
     def _maybe_ensure_server(self, config: RunConfig) -> None:
+        if config.target.platform == Platform.IOS:
+            if config.provision_ios:
+                ensure_ios_server(config.transport, version=config.frida_version)
+            return
         if config.target.platform != Platform.ANDROID or not config.ensure_server:
             return
         if self._server_manager_factory is None:
