@@ -424,7 +424,7 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         </g>
         <g data-graph-role="automatic-crossover" style="--step:15">
           <path data-graph-role="automatic-crossover-underlay" d="M 464 348 L 560 348 Q 568 348 568 356 L 568 432" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="runner" data-edge-to="android" data-edge-label="ensure frida-server (Android)" data-edge-key="15" data-edge-id="runner-android" data-composition-points="464,348;568,348;568,432" data-composition-crossover="halo" data-composition-independent="true" d="M 464 348 L 560 348 Q 568 348 568 356 L 568 432" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-edge-from="runner" data-edge-to="android" data-edge-label="ensure frida-server" data-edge-key="15" data-edge-id="runner-android" data-composition-points="464,348;568,348;568,432" data-composition-crossover="halo" data-composition-independent="true" d="M 464 348 L 560 348 Q 568 348 568 356 L 568 432" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:16">
           <path data-graph-role="automatic-crossover-underlay" d="M 693 492 L 693 532" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -551,15 +551,15 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
         <text data-detail="context" x="1251" y="476" class="t-muted" font-size="10.5" text-anchor="middle">USB · TCP · SSH · iproxy</text>
         </g>
 
-        <g id="node-android" data-node-id="android" data-node-label="frida-server mgr" tabindex="0" role="button" aria-label="Focus frida-server mgr, android/server.py · Android-only provisioning, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="android/server.py · Android-only provisioning" data-node-context="Architecture component">
-          <title>frida-server mgr · android/server.py · Android-only provisioning · Architecture component</title>
+        <g id="node-android" data-node-id="android" data-node-label="frida-server mgr" tabindex="0" role="button" aria-label="Focus frida-server mgr, Android · iOS SSH (opt-in), Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Android · iOS SSH (opt-in)" data-node-context="Architecture component">
+          <title>frida-server mgr · Android · iOS SSH (opt-in) · Architecture component</title>
           <rect x="552" y="432" width="256" height="60" rx="8" class="c-mask"/>
           <rect x="552" y="432" width="256" height="60" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(558 438) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" data-detail-anchor="" x="680" y="460" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">frida-server mgr</text>
-        <text data-detail="context" x="680" y="476" class="t-muted" font-size="9.1" text-anchor="middle">android/server.py · Android-only provisioning</text>
+        <text data-detail="context" x="680" y="476" class="t-muted" font-size="9.1" text-anchor="middle">Android · iOS SSH (opt-in)</text>
         </g>
 
         <g id="node-fridacompile" data-node-id="fridacompile" data-node-label="frida-compile" tabindex="0" role="button" aria-label="Focus frida-compile, Node CLI, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="Node CLI" data-node-context="Architecture component">
@@ -658,9 +658,9 @@ svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-fram
           <rect x="1055.8000000000002" y="513" width="125.19999999999999" height="14" rx="3" class="c-mask"/>
           <text x="1118.4" y="523" class="t-edge-default" font-size="10" font-weight="500" textLength="121.19999999999999" lengthAdjust="spacingAndGlyphs" text-anchor="middle">USB · TCP · SSH · iproxy</text>
         </g>
-        <g data-detail="context" data-edge-from="runner" data-edge-to="android" data-edge-label="ensure frida-server (Android)" data-edge-key="15" data-edge-id="runner-android">
+        <g data-detail="context" data-edge-from="runner" data-edge-to="android" data-edge-label="ensure frida-server" data-edge-key="15" data-edge-id="runner-android">
           <rect x="493.4" y="370" width="149.2" height="14" rx="3" class="c-mask"/>
-          <text x="568" y="380" class="t-edge-default" font-size="10" font-weight="500" textLength="145.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ensure frida-server (Android)</text>
+          <text x="568" y="380" class="t-edge-default" font-size="10" font-weight="500" textLength="98.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ensure frida-server</text>
         </g>
         <g data-detail="context" data-edge-from="android" data-edge-to="device" data-edge-label="push + version-match" data-edge-key="16" data-edge-id="android-device">
           <rect x="581" y="505" width="106" height="14" rx="3" class="c-mask"/>
