@@ -312,11 +312,7 @@ See [docs/CONTRACT.md](docs/CONTRACT.md) for the full v1 wire contract and error
 
 ## Architecture & Docs
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.gif">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture.gif">
-  <img src="https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture.gif" alt="Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.">
-</picture>
+![Android provisions frida-server via ADB when enabled. iOS normally connects to a running server and can optionally provision one via SSH.](https://raw.githubusercontent.com/0x15k/frida-code-mode/main/docs/assets/architecture-dark.gif)
 
 The map shows ADB-based provisioning for managed Android runs and the two iOS paths: connect to an existing server by default, or explicitly provision it over SSH.
 
