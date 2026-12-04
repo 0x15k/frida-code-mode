@@ -65,6 +65,45 @@ PACKAGE=com.android.settings    # an authorized target
 - transport/server recovery holds under a mid-run server kill.
 
 
+## Verified support matrix
+
+"Verified" here means executed on real hardware with the output captured — not
+inferred. Each cell names the date, the environment, and the evidence. Set
+`SERIAL`/`PACKAGE` yourself; no device identifier is recorded here.
+
+### iOS — jailbroken device over USB
+
+Verified 2026-12-03 on a jailbroken iPhone (iOS 16.7.16, arm64) with Frida
+17.30.0 host bindings and `--transport usb --no-server` (the jailbreak manages
+`frida-server`). Targets: the project's Swift fixture
+(`org.example.fcm.swiftfixture`) and a native target; serial supplied via
+`--serial`.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Spawn (early hook, pre-resume) | ✅ | 48 events / 46 attributed `hook_hit`, 0 errors, 0 dropped; intercepts from the app's own binary load and `dyld` upward |
+| Attach (running process) | ✅ | `hook_installed` + `agent_ready` into the live PID, 0 errors |
+| Hot-reload (same PID) | ✅ | agent A→B swapped in one PID; envelope generation changed with no respawn |
+| Live-query discovery | ✅ | `fcmQuery` discovery returned `[modules, ping]` with descriptions |
+| Live-query invocation | ✅ | `ping([1,2,"x"])` → `{pong:true, echo:[1,2,"x"]}`; `modules()` → `{count:465}` (on-demand native introspection over RPC) |
+| Stale-generation guard | ✅ | a call pinned to the pre-reload generation was rejected with `stale_generation` |
+| No-query bundle | ✅ | an agent without `queries` reported `unsupported_bundle` on discovery |
+
+### Android — rooted device/emulator
+
+Not re-verified in this cycle: no `adb` device or AVD was attached. Run the Steps
+above against a Google-APIs AVD (`adb root`) or a rooted device to fill this row.
+The GIF under "Recorded MCP checks" shows a prior green Java-path run on an
+API-31 emulator.
+
+### Host (Python)
+
+| Environment | Status | Evidence |
+|---|---|---|
+| Local unit suite (Python 3.13) | ✅ | 216 passed, 97.51% coverage (gate ≥95%) |
+| CI unit suite (Python 3.12) | ✅ | `ci.yml` Python job: ruff + pytest + coverage gate |
+| Python 3.10 floor | ⏳ | declared in `pyproject` (`requires-python >=3.10`); CI matrix entry pending |
+
 ## Recorded MCP checks
 
 The GIFs show actual `hook_hit` events from intercepted calls inside the app
