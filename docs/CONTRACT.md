@@ -114,7 +114,11 @@ The release must publish the corresponding iOS package.
 
 The server listens on device port 27042. Provisioning verifies a real Frida
 request through an owned SSH forward and releases that forward after the
-check. Use an available local forwarding port. A mismatched running server
+check. Use an available local forwarding port. The Frida forward uses SSH
+local forwarding (`-L`). An operator-managed USB bridge can supply the SSH
+endpoint if the device's SSH service answers through that bridge. The SSH
+endpoint port and the local Frida forwarding port are independent.
+A mismatched running server
 requires an explicit standalone force request before replacement.
 
 ### Python artifact and transport configuration
