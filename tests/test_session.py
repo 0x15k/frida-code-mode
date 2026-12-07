@@ -153,6 +153,57 @@ def test_idle_timeout_stops_stream(tmp_path):
     assert session.stats.termination_reason == "idle"
 
 
+def test_target_detach_stops_stream_with_real_reason(tmp_path):
+    # A target that self-terminates (anti-instrumentation self-destruct) must be
+    # reported as detached with its real reason, not waited out as a "timeout".
+    device = FakeDevice(scripts=[FakeScript("//src", emissions=[])])
+    session = CodeModeSession(device, _spawn_target())
+    session.open()
+    session.load(_agent_file(tmp_path))
+    session.resume()
+    device._session.emit_detached("process-terminated")
+    started = time.monotonic()
+    events = list(session.stream(timeout=30.0))
+    assert events == []
+    assert session.stats.termination_reason == "process-terminated"
+    # It must return promptly on detach, not block until the 30s deadline.
+    assert time.monotonic() - started < 5.0
+
+
+def test_detach_flushes_already_queued_events(tmp_path):
+    # Events produced before the target died must still be delivered, not dropped.
+    device = FakeDevice(scripts=[FakeScript("//src", emissions=[{"type": "send", "payload": {"count": 1}}])])
+    session = CodeModeSession(device, _spawn_target())
+    session.open()
+    session.load(_agent_file(tmp_path))
+    session.resume()
+    device._session.emit_detached("process-terminated")
+    events = list(session.stream(timeout=5.0))
+    assert len(events) == 1
+    assert session.stats.termination_reason == "process-terminated"
+
+
+def test_detach_without_reason_falls_back(tmp_path):
+    device = FakeDevice(scripts=[FakeScript("//src", emissions=[])])
+    session = CodeModeSession(device, _spawn_target())
+    session.open()
+    session.load(_agent_file(tmp_path))
+    session.resume()
+    device._session.emit_detached(None)
+    assert list(session.stream(timeout=5.0)) == []
+    assert session.stats.termination_reason == "detached"
+
+
+def test_detach_after_close_is_ignored(tmp_path):
+    device = FakeDevice(scripts=[FakeScript("//src", emissions=[])])
+    session = CodeModeSession(device, _spawn_target())
+    session.open()
+    session.load(_agent_file(tmp_path))
+    session.close()
+    device._session.emit_detached("process-terminated")
+    assert session._detached_reason is None
+
+
 _COUNTER_LABEL = "counter-agent"
 _READY = {"type": "send", "payload": {"_fcm": {"v": 1, "kind": "agent_ready", "hook": None, "seq": 1, "ts": 1}}}
 
