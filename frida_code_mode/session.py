@@ -132,6 +132,8 @@ class CodeModeSession:
         self._pid: int | None = None
         self._resumed = False
         self._closed = False
+        self._detached = threading.Event()
+        self._detached_reason: str | None = None
         self._lock = threading.RLock()
         self._reloading = False
         self._pending_export: _PendingExport | None = None
@@ -201,12 +203,27 @@ class CodeModeSession:
 
     def _attach(self, pid: int) -> Any:
         try:
-            return self._device.attach(pid)
+            return self._watch_detach(self._device.attach(pid))
         except Exception as exc:
             if "device is gone" in str(exc).lower():
                 self._device = self._recover_device()
-                return self._device.attach(pid)
+                return self._watch_detach(self._device.attach(pid))
             raise self._classify_spawn_error(exc) from exc
+
+    def _watch_detach(self, session: Any) -> Any:
+        """Subscribe to the target's `detached` signal so a stream stops with
+        the real reason (e.g. the process self-terminated) instead of waiting
+        out the duration and mislabelling it a timeout."""
+        session.on("detached", self._on_detached)
+        return session
+
+    def _on_detached(self, reason: Any = None, *_: Any) -> None:
+        # Frida delivers (reason, crash); a `close()` detach is expected, so it
+        # must not masquerade as the target dying on its own.
+        if self._closed:
+            return
+        self._detached_reason = str(reason) if reason is not None else "detached"
+        self._detached.set()
 
     def _find_process(self) -> int | None:
         pkg = self._target.package
@@ -603,6 +620,16 @@ class CodeModeSession:
         deadline = time.monotonic() + timeout if timeout is not None else None
         last = time.monotonic()
         while not self._closed:
+            if self._detached.is_set():
+                # Flush events already queued before the target died, then stop
+                # and report why — never wait out the deadline as a "timeout".
+                while True:
+                    try:
+                        yield self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                self.stats.termination_reason = self._detached_reason or "detached"
+                return
             if deadline is not None and time.monotonic() >= deadline:
                 self.stats.termination_reason = "timeout"
                 return

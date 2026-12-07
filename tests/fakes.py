@@ -96,12 +96,21 @@ class FakeFridaSession:
         self._script_queue = list(scripts)
         self.created: list[FakeScript] = []
         self.detached = False
+        self._detach_handler: Callable[[str, Any], None] | None = None
 
     def create_script(self, source: str) -> FakeScript:
         script = self._script_queue.pop(0) if self._script_queue else FakeScript(source)
         script.source = source
         self.created.append(script)
         return script
+
+    def on(self, event: str, handler: Callable[[str, Any], None]) -> None:
+        if event == "detached":
+            self._detach_handler = handler
+
+    def emit_detached(self, reason: str = "process-terminated", crash: Any = None) -> None:
+        if self._detach_handler is not None:
+            self._detach_handler(reason, crash)
 
     def detach(self) -> None:
         self.detached = True
