@@ -167,3 +167,22 @@ def test_prepare_inline_source_wraps_snippets_and_rewrites_module_imports(tmp_pa
     m_text = m_path.read_text()
     assert '"../src/runtime.js"' in m_text
     assert '"../src/hooks/native-open.js"' in m_text
+
+
+def test_inline_platform_profiles_are_isolated(tmp_path):
+    code = "t.hit({ ready: true });"
+    android = prepare_inline_source(code, tmp_path, platform="android")
+    ios = prepare_inline_source(code, tmp_path, platform="ios")
+    assert android != ios
+    assert 'import Java from "frida-java-bridge";' in android.read_text()
+    rendered = ios.read_text()
+    assert 'import ObjC from "frida-objc-bridge";' in rendered
+    assert "frida-java-bridge" not in rendered
+    assert "runHooks([__inlineHook], { objc: ObjC as any });" in rendered
+    assert "t.installed();" in rendered
+    assert prepare_inline_source(code, tmp_path, platform="ios") == ios
+
+
+def test_inline_hook_id_is_escaped(tmp_path):
+    entry = prepare_inline_source("t.hit();", tmp_path, hook_id='a"b')
+    assert r'defineHook("a\"b"' in entry.read_text()

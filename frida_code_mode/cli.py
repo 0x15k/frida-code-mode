@@ -200,7 +200,7 @@ def _cmd_exec(args: argparse.Namespace) -> int:
 
     code = Path(args.code_file).read_text(encoding="utf-8") if args.code_file else args.code
     project = _project_dir(args.project) if args.project else ensure_managed_workspace()
-    entry = prepare_inline_source(code, project, hook_id=args.hook_id)
+    entry = prepare_inline_source(code, project, hook_id=args.hook_id, platform=args.platform)
     out = Path(args.output) if args.output else project / "build" / f"{entry.stem}.js"
     compiled = HookCompiler(project).compile(entry, out, typecheck=not args.no_typecheck)
     config = _build_run_config(args)

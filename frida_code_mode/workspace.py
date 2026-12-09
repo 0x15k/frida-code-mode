@@ -8,6 +8,7 @@ scaffold a hooks workspace (``init``) or compile inline TypeScript snippets
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -110,18 +111,21 @@ def ensure_managed_workspace(
     return ws
 
 
-def prepare_inline_source(code: str, workspace_dir: Path, *, hook_id: str = "inline") -> Path:
+def prepare_inline_source(
+    code: str, workspace_dir: Path, *, hook_id: str = "inline", platform: str = "android",
+) -> Path:
     """Write ``code`` as a compilable ``inline/<hash>.ts`` entry inside ``workspace_dir``.
 
     Full modules (containing ``import``, ``defineHook(``, ``runHooks(``, or
     ``send(``) are kept verbatim with relative ``./runtime.js`` and ``./hooks/``
     imports adjusted for ``inline/``. Concise snippets are wrapped in
     ``defineHook`` + ``runHooks`` with the single ``frida-java-bridge`` import
-    already wired as ``Java`` and ``t`` / ``config`` in scope.
+    already wired as ``Java`` on Android or ``ObjC`` on iOS, with
+    ``t`` / ``config`` in scope. Full modules control their own bridges.
     """
     inline_dir = Path(workspace_dir) / "inline"
     inline_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(f"{hook_id}\0{code}".encode()).hexdigest()[:12]
+    digest = hashlib.sha256(f"{platform}\0{hook_id}\0{code}".encode()).hexdigest()[:12]
     entry = inline_dir / f"inline-{digest}.ts"
 
     stripped = code.strip()
@@ -131,15 +135,22 @@ def prepare_inline_source(code: str, workspace_dir: Path, *, hook_id: str = "inl
     else:
         indented = "\n".join(f"  {line}" if line else "" for line in stripped.splitlines())
         tail = "" if "t.installed(" in stripped else "\n  t.installed();"
+        bridge_import = 'import Java from "frida-java-bridge";\n'
+        bridge_global = "(globalThis as any).__fcmJava = Java;\n\n"
+        bridge_options = "{ java: Java as any }"
+        if platform == "ios":
+            bridge_import = 'import ObjC from "frida-objc-bridge";\n'
+            bridge_global = ""
+            bridge_options = "{ objc: ObjC as any }"
         rendered = (
-            'import Java from "frida-java-bridge";\n'
-            'import { defineHook, HookConfig, runHooks, Telemetry } from "../src/runtime.js";\n\n'
-            "(globalThis as any).__fcmJava = Java;\n\n"
-            f'const __inlineHook = defineHook("{hook_id}", async (t: Telemetry, config: HookConfig) => {{\n'
+            bridge_import
+            + 'import { defineHook, HookConfig, runHooks, Telemetry } from "../src/runtime.js";\n\n'
+            + bridge_global
+            + f'const __inlineHook = defineHook({json.dumps(hook_id)}, async (t: Telemetry, config: HookConfig) => {{\n'
             "  void config;\n"
             f"{indented}{tail}\n"
             "});\n\n"
-            "runHooks([__inlineHook], { java: Java as any });\n"
+            f"runHooks([__inlineHook], {bridge_options});\n"
         )
 
     entry.write_text(rendered, encoding="utf-8")

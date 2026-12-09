@@ -331,9 +331,10 @@ class McpController:
         entry: str | None,
         project_dir: Path,
         hook_id: str,
+        platform: str,
     ) -> tuple[CompiledAgent | None, Path]:
         if code is not None:
-            inline_entry = prepare_inline_source(code, project_dir, hook_id=hook_id)
+            inline_entry = prepare_inline_source(code, project_dir, hook_id=hook_id, platform=platform)
             out = project_dir / "build" / f"{inline_entry.stem}.js"
             compiled = self._compiler_factory(project_dir).compile(inline_entry, out)
             return compiled, compiled.path
@@ -412,7 +413,8 @@ class McpController:
 
         try:
             compiled, artifact_path = self._compile_input(
-                code=code, entry=entry, project_dir=project_dir, hook_id="inline"
+                code=code, entry=entry, project_dir=project_dir, hook_id="inline",
+                platform=managed.platform if managed is not None else platform,
             )
         except FridaCodeModeError as exc:
             return {

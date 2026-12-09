@@ -112,7 +112,7 @@ uv tool install "frida-code-mode"
 
 ### Inline execution (`exec`)
 
-Run a TypeScript snippet without scaffolding a project. `Java`, `t` (`Telemetry`), and `config` are pre-wired for snippets:
+Run a TypeScript snippet without scaffolding a project. `Java` on Android or `ObjC` on iOS, plus `t` (`Telemetry`) and `config`, are pre-wired for snippets:
 
 ```bash
 frida-code-mode devices

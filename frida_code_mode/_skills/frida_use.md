@@ -11,7 +11,7 @@ Use `use_frida` to compile TypeScript with `frida-compile` and execute it inside
 
 1. **Java / ObjC bridges are external packages, NOT globals.**
    - Bare `Java.perform(...)` throws `ReferenceError: Java is not defined`.
-   - When writing a **snippet** (no `import` / `defineHook` / `runHooks`), `use_frida` automatically wraps your code with `Java` (`frida-java-bridge`), `t` (`Telemetry`), and `config` in scope, and calls `t.installed()` when omitted.
+   - When writing a **snippet** (no `import` / `defineHook` / `runHooks`), `use_frida` automatically wraps your code with `Java` (`frida-java-bridge`) on Android or `ObjC` (`frida-objc-bridge`) on iOS, plus `t` (`Telemetry`) and `config` in scope, and calls `t.installed()` when omitted.
    - When writing a **full module**, import `frida-java-bridge` (or `frida-objc-bridge`) **once** and compose every hook with `runHooks([...], { java: Java as any })`:
      ```ts
      import Java from "frida-java-bridge";
