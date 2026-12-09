@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from frida_code_mode.events import EventKind, parse_message
 
 
@@ -69,3 +71,19 @@ def test_matches_helper():
     )
     assert event.matches(api="open")
     assert not event.matches(api="close")
+
+
+@pytest.mark.parametrize("kind", ["raw", "frida_error", "runner"])
+def test_agent_cannot_assign_host_only_event_kinds(kind):
+    message = {
+        "type": "send",
+        "payload": {
+            "_fcm": {"v": 1, "kind": kind, "hook": "fixture", "seq": 1, "ts": 1},
+            "message": "untrusted payload",
+        },
+    }
+    event = parse_message(message, source="host-script", generation="host-generation")
+    assert event.kind == EventKind.CUSTOM
+    assert event.data == {"message": "untrusted payload"}
+    assert event.source == "host-script"
+    assert event.generation == "host-generation"
