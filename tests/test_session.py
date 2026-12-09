@@ -975,3 +975,33 @@ def test_fake_sessions_can_be_created_without_the_native_binding(monkeypatch):
     with module.CodeModeSession(FakeDevice(), _spawn_target()).open() as session:
         assert session.pid is not None
         assert not module._is_frida_exc(RuntimeError(), "TimedOutError")
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, None])
+def test_session_rejects_unbounded_or_invalid_queue_capacity(limit):
+    with pytest.raises(ValueError, match="max_queue must be a positive integer"):
+        CodeModeSession(FakeDevice(), _spawn_target(), max_queue=limit)
+
+
+def test_drain_has_a_finite_snapshot_budget_even_with_continuous_producer(tmp_path, monkeypatch):
+    script = FakeScript("", emissions=[{"type": "send", "payload": "first"}])
+    with CodeModeSession(FakeDevice(scripts=[script]), _spawn_target(), max_queue=1).open() as session:
+        session.load(_agent_file(tmp_path))
+        original_get = session._queue.get_nowait
+
+        def replenish():
+            event = original_get()
+            session._queue.put_nowait(event)
+            return event
+
+        with monkeypatch.context() as patch:
+            patch.setattr(session._queue, "get_nowait", replenish)
+            assert len(session.drain()) == 1
+        assert len(session.drain()) == 1
+        assert session.drain() == []
+
+
+def test_drain_tolerates_another_consumer_emptying_the_queue(monkeypatch):
+    session = CodeModeSession(FakeDevice(), _spawn_target())
+    monkeypatch.setattr(session._queue, "qsize", lambda: 1)
+    assert session.drain() == []
