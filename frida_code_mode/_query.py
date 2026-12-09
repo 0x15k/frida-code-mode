@@ -101,6 +101,16 @@ def _query_descriptions(value: JSONValue) -> JSONValue:
     return {"queries": names, "descriptions": descriptions}
 
 
+def _unique_json_object(pairs: list[tuple[str, JSONValue]]) -> dict[str, JSONValue]:
+    """Reject ambiguous object members rather than silently taking the last value."""
+    result: dict[str, JSONValue] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON object member")
+        result[key] = value
+    return result
+
+
 def invoke_dispatcher(
     script: Any, name: str | None, args_json: str, *, describe: bool = False,
 ) -> JSONValue:
@@ -125,7 +135,7 @@ def invoke_dispatcher(
     try:
         if len(encoded.encode("utf-8")) > _MAX_RESULT_BYTES:
             raise ExportCallError("result_too_large")
-        value = json.loads(encoded)
+        value = json.loads(encoded, object_pairs_hook=_unique_json_object)
         if not _is_json_value(value):
             raise ExportCallError("invalid_result")
     except (ValueError, RecursionError) as exc:
