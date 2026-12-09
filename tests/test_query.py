@@ -159,3 +159,27 @@ def test_describe_rejects_an_incomplete_manifest(value):
     with pytest.raises(ExportCallError) as error:
         invoke_dispatcher(script, None, "[]", describe=True)
     assert error.value.code == "invalid_result"
+
+
+@pytest.mark.parametrize("encoded", [
+    '{"count":1,"count":2}',
+    '{"nested":{"state":true,"state":false}}',
+    '{"a":1,"\\u0061":2}',
+])
+def test_rpc_rejects_duplicate_object_members(encoded):
+    script = SimpleNamespace(exports_sync=SimpleNamespace(
+        fcm_query=lambda *_: {"ok": True, "json": encoded},
+    ))
+    with pytest.raises(ExportCallError) as error:
+        invoke_dispatcher(script, "readCounter", "[]")
+    assert error.value.code == "invalid_result"
+
+
+def test_rpc_accepts_distinct_members_in_nested_objects():
+    encoded = '{"left":{"count":1},"right":{"count":2}}'
+    script = SimpleNamespace(exports_sync=SimpleNamespace(
+        fcm_query=lambda *_: {"ok": True, "json": encoded},
+    ))
+    assert invoke_dispatcher(script, "readCounter", "[]") == {
+        "left": {"count": 1}, "right": {"count": 2},
+    }
