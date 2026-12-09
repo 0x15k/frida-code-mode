@@ -127,6 +127,8 @@ class CodeModeSession:
         self._device = device
         self._target = target
         self._reacquire = reacquire
+        if type(max_queue) is not int or max_queue <= 0:
+            raise ValueError("max_queue must be a positive integer")
         self._queue: queue.Queue[HookEvent] = queue.Queue(maxsize=max_queue)
         self._scripts: tuple[_LoadedScript, ...] = ()
         self._pid: int | None = None
@@ -652,13 +654,18 @@ class CodeModeSession:
         return list(self.stream(timeout=duration))
 
     def drain(self) -> list[HookEvent]:
-        """Pull every event currently queued without blocking."""
+        """Pull at most the initial queue length without blocking.
+
+        Concurrent producers cannot extend this call indefinitely. Events
+        arriving during the drain may remain available for the next call.
+        """
         out: list[HookEvent] = []
-        while True:
+        for _ in range(self._queue.qsize()):
             try:
                 out.append(self._queue.get_nowait())
             except queue.Empty:
-                return out
+                break
+        return out
 
 
     def close(self) -> None:
