@@ -81,6 +81,7 @@ def test_scaffold_defaults_to_running_npm_from_the_workspace(tmp_path, monkeypat
     run.assert_called_once_with(
         ["fixture-npm", "install", "--no-audit", "--no-fund"],
         cwd=str(target), capture_output=True, text=True, check=False,
+        timeout=600,
     )
 
 
