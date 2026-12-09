@@ -23,13 +23,18 @@ DEFAULT_WORKSPACE_DIR = Path.home() / ".cache" / "frida-code-mode" / "workspace"
 
 NpmRunner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
 
+_NPM_INSTALL_TIMEOUT_SECONDS = 600
+
 _BOILERPLATE_RE = re.compile(r"(^|\n)\s*(import\s+|runHooks\s*\(|defineHook\s*\(|send\s*\()")
 _RUNTIME_IMPORT_RE = re.compile(r"""(["'])\.\/runtime\.js\1""")
 _HOOKS_IMPORT_RE = re.compile(r"""(["'])\.\/hooks\/""")
 
 
 def _default_npm_runner(cmd: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(cmd), cwd=str(cwd), capture_output=True, text=True, check=False)
+    return subprocess.run(
+        list(cmd), cwd=str(cwd), capture_output=True, text=True, check=False,
+        timeout=_NPM_INSTALL_TIMEOUT_SECONDS,
+    )
 
 
 def _has_frida_compile(project_dir: Path) -> bool:
@@ -42,7 +47,10 @@ def _install_npm_deps(target_dir: Path, npm_runner: NpmRunner) -> None:
         raise ToolchainNotFoundError(
             "npm not found on PATH; install Node.js >= 18 to install frida-compile."
         )
-    result = npm_runner([npm, "install", "--no-audit", "--no-fund"], target_dir)
+    try:
+        result = npm_runner([npm, "install", "--no-audit", "--no-fund"], target_dir)
+    except subprocess.TimeoutExpired as exc:
+        raise ToolchainNotFoundError("npm install exceeded its execution deadline") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise ToolchainNotFoundError(
