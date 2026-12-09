@@ -25,7 +25,7 @@ import threading
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +124,7 @@ def _summarize_events(
     }
 
 
-@dataclass(frozen=True)
+@dataclass
 class _ManagedSession:
     session_id: str
     package: str
@@ -397,7 +397,16 @@ class McpController:
                     "safe_to_retry": False,
                     "error": f"Unknown session_id {session_id!r}. Start a new session with keep_alive=True.",
                 }
-            target_package = package or managed.package
+            if package is not None and package != managed.package:
+                return {
+                    "ok": False,
+                    "stage": "validation",
+                    "session_id": session_id,
+                    **_revision_metadata(managed.session),
+                    "safe_to_retry": True,
+                    "error": "Package does not match the active session. Start a new session for a different target.",
+                }
+            target_package = managed.package
             project_dir = Path(project).resolve() if project else managed.project_dir
         else:
             if not package:
@@ -433,7 +442,7 @@ class McpController:
                 artifact=compiled or artifact_path,
                 duration=duration,
                 max_events=max_events,
-                hooks=tuple(hooks or ()),
+                hooks=tuple(hooks) if hooks is not None else None,
                 agent_config=agent_config,
             )
 
@@ -576,11 +585,9 @@ class McpController:
         artifact: CompiledAgent | Path,
         duration: float,
         max_events: int,
-        hooks: tuple[str, ...],
+        hooks: tuple[str, ...] | None,
         agent_config: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        select = hooks or managed.config.hooks
-        cfg = agent_config if agent_config is not None else (managed.config.agent_config or None)
         events: list[HookEvent] = []
 
         def verify_startup() -> None:
@@ -592,6 +599,10 @@ class McpController:
         try:
             # Keep external drains from consuming the candidate's startup events.
             with managed.events_lock:
+                # Use the last successfully committed configuration, not the
+                # original session defaults. Explicit empty values reset it.
+                select = managed.config.hooks if hooks is None else hooks
+                cfg = managed.config.agent_config if agent_config is None else agent_config
                 managed.session.reload(
                     artifact,
                     label=_MCP_SCRIPT_LABEL,
@@ -600,6 +611,7 @@ class McpController:
                     verify_startup=verify_startup,
                     discard_pending_events=True,
                 )
+                managed.config = replace(managed.config, hooks=select, agent_config=dict(cfg))
         except ExportCallError as error:
             return {
                 "ok": False,

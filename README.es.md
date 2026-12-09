@@ -94,7 +94,7 @@ uv tool install "frida-code-mode"
 
 ### Ejecutar código en línea
 
-Puedes ejecutar un fragmento TypeScript sin crear un proyecto. `Java`, `t` (`Telemetry`) y `config` están disponibles en el fragmento:
+Puedes ejecutar un fragmento TypeScript sin crear un proyecto. `Java` en Android u `ObjC` en iOS, junto con `t` (`Telemetry`) y `config`, están disponibles en el fragmento:
 
 ```bash
 frida-code-mode devices

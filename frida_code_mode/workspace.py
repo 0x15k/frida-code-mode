@@ -119,7 +119,7 @@ def prepare_inline_source(
     Full modules (containing ``import``, ``defineHook(``, ``runHooks(``, or
     ``send(``) are kept verbatim with relative ``./runtime.js`` and ``./hooks/``
     imports adjusted for ``inline/``. Concise snippets are wrapped in
-    ``defineHook`` + ``runHooks`` with the single ``frida-java-bridge`` import
+    ``defineHook`` + ``runHooks`` with the platform-appropriate bridge import
     already wired as ``Java`` on Android or ``ObjC`` on iOS, with
     ``t`` / ``config`` in scope. Full modules control their own bridges.
     """

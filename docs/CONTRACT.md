@@ -74,7 +74,11 @@ go to stderr. A reported hook or Frida error exits with status 1. The REPL
 reads saved source changes and reports whether reload or rollback succeeded.
 MCP `use_frida` manages revisions, `call_export` returns query results, and
 `drain_session` consumes queued events. Keep the `session_id` until you close
-the session, and refresh the generation after a replacement.
+the session, and refresh the generation after a replacement. Reloads inherit
+the last successfully committed hook selection and agent configuration when
+omitted; explicit `hooks=[]` and `agent_config={}` reset those values. Failed
+reloads do not commit new configuration. A different package requires a new
+session.
 
 MCP event summaries include `dropped_events`, the cumulative number of
 events rejected by the session's full queue. It applies across reloads and

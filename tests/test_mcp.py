@@ -883,3 +883,47 @@ def test_close_session_reports_kill_failure_and_still_closes(tmp_path):
     assert closed["kill_error"] == "kill failed"
     assert closed["closed"] == started["session_id"]
     assert transport.stopped and device._session.detached
+
+
+def test_reload_inherits_last_committed_config_and_supports_explicit_reset(tmp_path):
+    scripts = [FakeScript(f"revision-{i}") for i in range(5)]
+    ctrl = _counter_controller(tmp_path, *scripts)
+    first = ctrl.use_frida(
+        package=_TARGET, description="start", code="t.hit();", keep_alive=True,
+        ensure_server=False, duration=0.01, hooks=["first"], agent_config={"revision": 1},
+    )
+    sid = first["session_id"]
+    assert first["ok"]
+    changed = ctrl.use_frida(
+        session_id=sid, description="change", code="t.hit();", duration=0.01,
+        hooks=["second"], agent_config={"revision": 2},
+    )
+    assert changed["ok"]
+    inherited = ctrl.use_frida(
+        session_id=sid, description="inherit", code="t.hit();", duration=0.01,
+    )
+    assert inherited["ok"]
+    assert scripts[2].posts[-1]["payload"] == {"hooks": ["second"], "config": {"revision": 2}}
+    reset = ctrl.use_frida(
+        session_id=sid, description="reset", code="t.hit();", duration=0.01,
+        hooks=[], agent_config={},
+    )
+    assert reset["ok"] and scripts[3].posts[-1]["payload"] == {}
+    inherited_reset = ctrl.use_frida(
+        session_id=sid, description="inherit reset", code="t.hit();", duration=0.01,
+    )
+    assert inherited_reset["ok"] and scripts[4].posts[-1]["payload"] == {}
+    assert ctrl.close_session(sid)["ok"]
+
+
+def test_reload_rejects_mismatched_package_before_compiling(tmp_path):
+    ctrl = _counter_controller(tmp_path, FakeScript("first"))
+    started = _start_counter(ctrl, _counter_entry(tmp_path, "first"))
+    sid = started["session_id"]
+    rejected = ctrl.use_frida(
+        session_id=sid, package="com.example.other", description="wrong target", code="BAD_SYNTAX",
+    )
+    assert rejected["ok"] is False
+    assert rejected["stage"] == "validation"
+    assert rejected["generation"] == started["generation"]
+    assert ctrl.close_session(sid)["ok"]
