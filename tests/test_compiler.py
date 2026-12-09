@@ -234,3 +234,25 @@ def test_resolve_entry_absolute_missing_raises(tmp_path):
     comp = HookCompiler(tmp_path, resolver=lambda _: ["frida-compile"])
     with pytest.raises(CompilationError, match="Hook entry not found"):
         comp.resolve_entry(tmp_path / "ghost.ts")
+
+
+def test_default_compiler_runner_supplies_deadline(tmp_path, monkeypatch):
+    def run(cmd, **kwargs):
+        assert kwargs["timeout"] == 300
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(compiler_module.subprocess, "run", run)
+    result = compiler_module._default_runner(["compiler"], tmp_path)
+    assert result.returncode == 0
+
+
+def test_compile_timeout_is_tooling_error(tmp_path):
+    (tmp_path / "a.ts").write_text("export const x = 1;")
+
+    def runner(cmd, cwd):
+        raise subprocess.TimeoutExpired(cmd, 300)
+
+    comp = HookCompiler(tmp_path, resolver=lambda _: ["compiler"], runner=runner)
+    with pytest.raises(CompilationError, match="execution deadline") as error:
+        comp.compile("a.ts", "out.js")
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
