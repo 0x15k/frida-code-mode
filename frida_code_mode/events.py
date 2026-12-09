@@ -114,6 +114,9 @@ def parse_message(
         kind = EventKind(envelope.get("kind", "custom"))
     except ValueError:
         kind = EventKind.CUSTOM
+    # A send() message cannot originate a host-assigned observation.
+    if kind in {EventKind.RAW, EventKind.FRIDA_ERROR, EventKind.RUNNER}:
+        kind = EventKind.CUSTOM
     agent_ts = envelope.get("ts")
     return HookEvent(
         kind=kind,
