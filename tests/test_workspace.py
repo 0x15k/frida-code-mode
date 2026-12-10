@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import Mock
 
 import pytest
@@ -81,6 +81,7 @@ def test_scaffold_defaults_to_running_npm_from_the_workspace(tmp_path, monkeypat
     run.assert_called_once_with(
         ["fixture-npm", "install", "--no-audit", "--no-fund"],
         cwd=str(target), capture_output=True, text=True, check=False,
+        timeout=600,
     )
 
 
@@ -186,3 +187,21 @@ def test_inline_platform_profiles_are_isolated(tmp_path):
 def test_inline_hook_id_is_escaped(tmp_path):
     entry = prepare_inline_source("t.hit();", tmp_path, hook_id='a"b')
     assert r'defineHook("a\"b"' in entry.read_text()
+
+
+def test_default_npm_runner_supplies_deadline(tmp_path, monkeypatch):
+    run = Mock(return_value=CompletedProcess(["npm"], 0, stdout="", stderr=""))
+    monkeypatch.setattr(workspace_module.subprocess, "run", run)
+    assert workspace_module._default_npm_runner(["npm"], tmp_path).returncode == 0
+    run.assert_called_once_with(
+        ["npm"], cwd=str(tmp_path), capture_output=True, text=True, check=False,
+        timeout=600,
+    )
+
+
+def test_workspace_install_timeout_is_toolchain_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace_module.shutil, "which", Mock(return_value="npm"))
+    runner = Mock(side_effect=TimeoutExpired(["npm"], 600))
+    with pytest.raises(ToolchainNotFoundError, match="execution deadline") as error:
+        scaffold_workspace(tmp_path / "workspace", install_deps=True, npm_runner=runner)
+    assert isinstance(error.value.__cause__, TimeoutExpired)
