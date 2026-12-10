@@ -87,3 +87,32 @@ def test_agent_cannot_assign_host_only_event_kinds(kind):
     assert event.data == {"message": "untrusted payload"}
     assert event.source == "host-script"
     assert event.generation == "host-generation"
+
+
+@pytest.mark.parametrize("timestamp", [True, False, None, "1", float("nan"), float("inf"), -float("inf"), 10**400, -(10**400)])
+def test_invalid_agent_timestamp_is_omitted(timestamp):
+    event = parse_message({
+        "type": "send",
+        "payload": {"_fcm": {"kind": "log", "ts": timestamp}, "message": "fixture"},
+    })
+    assert event.agent_ts is None
+    assert event.data == {"message": "fixture"}
+
+
+@pytest.mark.parametrize("sequence", [True, False, None, "1", -1, 1.5, 2**53])
+def test_invalid_agent_sequence_is_omitted(sequence):
+    event = parse_message({
+        "type": "send",
+        "payload": {"_fcm": {"kind": "log", "seq": sequence}},
+    })
+    assert event.seq is None
+
+
+@pytest.mark.parametrize("timestamp,sequence", [(0, 0), (1.5, 1), (2**53 - 1, 2**53 - 1)])
+def test_interoperable_numeric_metadata_is_preserved(timestamp, sequence):
+    event = parse_message({
+        "type": "send",
+        "payload": {"_fcm": {"kind": "log", "ts": timestamp, "seq": sequence}},
+    })
+    assert event.agent_ts == timestamp / 1000.0
+    assert event.seq == sequence
