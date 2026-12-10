@@ -118,12 +118,17 @@ def parse_message(
     if kind in {EventKind.RAW, EventKind.FRIDA_ERROR, EventKind.RUNNER}:
         kind = EventKind.CUSTOM
     agent_ts = envelope.get("ts")
+    seq = envelope.get("seq")
+    # The agent uses JavaScript numbers. Reject non-finite timestamps and
+    # integers outside the interoperable range before converting to seconds.
+    valid_ts = type(agent_ts) in (int, float) and -(2**53 - 1) <= agent_ts <= 2**53 - 1
+    valid_seq = type(seq) is int and 0 <= seq <= 2**53 - 1
     return HookEvent(
         kind=kind,
         hook=envelope.get("hook"),
         data=body,
-        agent_ts=(agent_ts / 1000.0 if isinstance(agent_ts, (int, float)) else None),
-        seq=envelope.get("seq") if isinstance(envelope.get("seq"), int) else None,
+        agent_ts=agent_ts / 1000.0 if valid_ts else None,
+        seq=seq if valid_seq else None,
         source=source,
         generation=generation,
     )
