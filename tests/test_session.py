@@ -977,6 +977,19 @@ def test_fake_sessions_can_be_created_without_the_native_binding(monkeypatch):
         assert not module._is_frida_exc(RuntimeError(), "TimedOutError")
 
 
+def test_active_revision_is_unavailable_after_target_detaches(tmp_path):
+    device = FakeDevice(scripts=[FakeScript("")])
+    with CodeModeSession(device, _spawn_target()).open() as session:
+        path = tmp_path / "agent.js"
+        path.write_text("// fixture", encoding="utf-8")
+        compiled = CompiledAgent.from_path(path, path)
+        session.load(compiled)
+        generation, sha256 = session.active_revision(label="agent")
+        assert generation is not None and sha256 == compiled.sha256
+        device._session.emit_detached("process-terminated")
+        assert session.active_revision(label="agent") == (None, None)
+
+
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5, None])
 def test_session_rejects_unbounded_or_invalid_queue_capacity(limit):
     with pytest.raises(ValueError, match="max_queue must be a positive integer"):
