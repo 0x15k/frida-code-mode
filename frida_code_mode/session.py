@@ -156,8 +156,10 @@ class CodeModeSession:
         return matches[0] if len(matches) == 1 and not self._closed else None
 
     def active_revision(self, *, label: str) -> tuple[str | None, str | None]:
-        """Return the generation and compiled hash for a committed script."""
+        """Return the committed revision, or no active revision after detach."""
         with self._lock:
+            if self._detached.is_set():
+                return None, None
             loaded = self._script_for_label(label)
             return (loaded.generation, loaded.sha256) if loaded else (None, None)
 
