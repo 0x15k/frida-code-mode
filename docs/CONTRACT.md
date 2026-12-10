@@ -9,8 +9,10 @@ by `tests/test_contract.py`; a change to one side without the other fails CI.
 ## The `_fcm` telemetry envelope
 
 Every `send()` produced through the runtime carries a reserved `_fcm` object.
-The reserved key is overwritten on emit, so an observed app cannot spoof
-attribution.
+The runtime overwrites the reserved key on emit to prevent accidental field
+collisions. This is not authentication: a script or compromised target can
+emit a fabricated envelope. Treat agent-provided fields as untrusted; only
+`source` and `generation` are assigned by the host.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -21,8 +23,8 @@ attribution.
 | `ts` | integer | Agent-side wall clock, **epoch milliseconds**. |
 
 **Event kinds** (the TypeScript `FcmKind` union): `hook_installed`, `hook_hit`,
-`hook_error`, `log`, `agent_ready`, `custom`. An unknown kind degrades to
-`custom`. A `send()` with no `_fcm` envelope is preserved as `raw`; these three
+`hook_error`, `log`, `agent_ready`, `custom`. An unknown kind or an attempt
+to assign a host-only kind from an envelope degrades to `custom`. A `send()` with no `_fcm` envelope is preserved as `raw`; these three
 host-assigned kinds — `raw`, `frida_error`, `runner` — never appear on the wire.
 
 ## `HookEvent` (host-side)

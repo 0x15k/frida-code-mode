@@ -62,8 +62,9 @@ once. This is the only supported composition path.
 
 **Two communication paths:**
 - **Telemetry** — `send()` with a reserved `_fcm` envelope (`hook`, `kind`,
-  monotonic `seq`, `ts`) so the observed app cannot spoof attribution. Parsed
-  into typed `HookEvent` by `events.py`.
+  monotonic `seq`, `ts`) to separate runtime fields from hook payloads. The
+  envelope is untrusted, not authenticated; the host assigns source and
+  generation. Parsed into typed `HookEvent` by `events.py`.
 - **RPC queries** — synchronous bounded `call_export` calls tagged with an
   opaque `generation`, so a stale call after a reload/rollback fails explicitly
   instead of silently hitting the wrong script.
