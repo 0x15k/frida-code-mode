@@ -25,6 +25,8 @@ from .errors import CompilationError, ToolchainNotFoundError
 
 CommandRunner = Callable[[Sequence[str], Path], "subprocess.CompletedProcess[str]"]
 
+_COMPILE_TIMEOUT_SECONDS = 300
+
 
 @dataclass(frozen=True)
 class CompiledAgent:
@@ -48,7 +50,8 @@ class CompiledAgent:
 
 def _default_runner(cmd: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        list(cmd), cwd=str(cwd), capture_output=True, text=True, check=False
+        list(cmd), cwd=str(cwd), capture_output=True, text=True, check=False,
+        timeout=_COMPILE_TIMEOUT_SECONDS,
     )
 
 
@@ -120,6 +123,8 @@ class HookCompiler:
 
         try:
             result = self._runner(cmd, self.project_dir)
+        except subprocess.TimeoutExpired as exc:
+            raise CompilationError("frida-compile exceeded its execution deadline") from exc
         except FileNotFoundError as exc:
             raise ToolchainNotFoundError(f"Could not start frida-compile: {exc}") from exc
         if result.returncode != 0:
