@@ -30,7 +30,18 @@ def host_frida_version() -> str | None:
     try:
         return importlib_metadata.version("frida")
     except importlib_metadata.PackageNotFoundError:
+        pass
+    # Distribution metadata can be absent even when the binding imports fine
+    # (a vendored or non-dist install). Fall back to the imported module's own
+    # version so the provisioned frida-server matches the host wire protocol
+    # instead of silently defaulting to the latest GitHub release -- a version
+    # mismatch surfaces as "timed out while waiting for app to launch" on
+    # spawn/attach.
+    try:
+        import frida
+    except Exception:
         return None
+    return getattr(frida, "__version__", None)
 
 
 def latest_frida_version() -> str:

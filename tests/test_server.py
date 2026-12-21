@@ -62,7 +62,9 @@ def test_ensure_downloads_and_starts_then_verifies(tmp_path):
             state["started"] = True
         if "ls /data/local/tmp/frida-server" in cmd:
             return "frida-server" if state["started"] else ""
-        if cmd.strip().startswith("ps") or cmd.strip().startswith("/data/local/tmp/frida-server --version"):
+        if cmd.strip().startswith("ps") or cmd.strip().startswith(
+            "/data/local/tmp/frida-server --version"
+        ):
             if cmd.strip().endswith("--version"):
                 return resolve_target_version() if state["started"] else ""
             return "frida-server\nzygote\n" if state["started"] else "zygote\n"
@@ -322,7 +324,9 @@ def test_recover_force_replaces_running_server(tmp_path):
         binary.write_bytes(b"\x7fELF")
         return binary
 
-    manager = FridaServerManager(adb, cache_dir=tmp_path, fetch=fetch, probe=lambda a: state["started"])
+    manager = FridaServerManager(
+        adb, cache_dir=tmp_path, fetch=fetch, probe=lambda a: state["started"]
+    )
     status = manager.recover(version="17.30.0", start_timeout=3.0)
     assert status.running is True
     assert state["killed"] is True
@@ -366,8 +370,46 @@ def test_stopping_a_stubborn_server_does_not_poll_forever(monkeypatch):
 
 def test_host_version_falls_back_to_release_when_binding_metadata_is_absent(monkeypatch):
     metadata = assets.importlib_metadata
-    monkeypatch.setattr(metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida")))
+    monkeypatch.setattr(
+        metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida"))
+    )
     monkeypatch.setattr(assets, "latest_frida_version", lambda: "17.2.0")
+    # No distribution metadata and the binding exposes no __version__: the
+    # provisioner has nothing to match against and falls back to the release.
+    monkeypatch.setitem(sys.modules, "frida", Mock(spec=[]))
+
+    assert resolve_target_version() == "17.2.0"
+
+
+def test_host_version_uses_binding_module_version_when_metadata_absent(monkeypatch):
+    metadata = assets.importlib_metadata
+    monkeypatch.setattr(
+        metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida"))
+    )
+    monkeypatch.setattr(
+        assets,
+        "latest_frida_version",
+        Mock(
+            side_effect=AssertionError(
+                "release lookup must not run when the binding knows its version"
+            )
+        ),
+    )
+    # Metadata absent but the imported binding carries its own version: match it
+    # so the provisioned frida-server speaks the same wire protocol as the host.
+    monkeypatch.setitem(sys.modules, "frida", Mock(spec=["__version__"], __version__="17.1.4"))
+
+    assert resolve_target_version() == "17.1.4"
+
+
+def test_host_version_falls_back_to_release_when_binding_cannot_be_imported(monkeypatch):
+    metadata = assets.importlib_metadata
+    monkeypatch.setattr(
+        metadata, "version", Mock(side_effect=metadata.PackageNotFoundError("frida"))
+    )
+    monkeypatch.setattr(assets, "latest_frida_version", lambda: "17.2.0")
+    # A None entry makes `import frida` raise ImportError: no binding to read.
+    monkeypatch.setitem(sys.modules, "frida", None)
 
     assert resolve_target_version() == "17.2.0"
 
